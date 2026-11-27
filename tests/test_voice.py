@@ -124,7 +124,7 @@ def test_eight_review_phrases_safety_and_non_mutation(monkeypatch):
         ("500 nahi, 50 rupaye the.", "CORRECTION", None, 5000, None, False),
         ("Ruko, pichla transaction hata do.", "UNDO", None, None, None, False),
         ("Ramesh Sharma ko 200 diye.", "CREDIT_GIVEN", "Ramesh Sharma", 20000, "CREDIT_GIVEN", False),
-        ("Maine Gupta ji ko 500 ka maal diya aur unhone 200 diye.", "MIXED_TRANSACTION", "Gupta ji", None, None, True),
+        ("Maine Gupta ji ko 500 ka maal diya aur unhone 200 diye.", "MIXED_TRANSACTION", "Gupta ji", None, None, False),
     ]
 
     for transcript, exp_intent, exp_cust, exp_paise, exp_tx_type, exp_clarify in cases:
@@ -137,6 +137,25 @@ def test_eight_review_phrases_safety_and_non_mutation(monkeypatch):
         assert body["amount_paise"] == exp_paise
         assert body["extraction"]["transaction_type"] == exp_tx_type
         assert body["extraction"]["needs_clarification"] is exp_clarify
+
+    mixed = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Maine Gupta ji ko 500 ka maal diya aur unhone 200 diye."},
+    ).json()
+    assert mixed["requires_confirmation"] is True
+    assert [(a["transaction_type"], a["amount_paise"]) for a in mixed["mixed_actions"]] == [
+        ("CREDIT_GIVEN", 50000),
+        ("PAYMENT_RECEIVED", 20000),
+    ]
+
+    ambig_mixed = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Maine Gupta ji ko 500 ka maal diya aur unhone kuch diye."},
+    ).json()
+    assert ambig_mixed["extraction"]["intent"] == "MIXED_TRANSACTION"
+    assert ambig_mixed["extraction"]["needs_clarification"] is True
+    assert ambig_mixed["requires_confirmation"] is False
+    assert ambig_mixed["mixed_actions"] == []
 
     targeted_corr = client.post("/api/voice/parse", json={"transcript": "Sharma ji ke 500 ko 50 kar do."}).json()
     assert targeted_corr["extraction"]["intent"] == "CORRECTION"

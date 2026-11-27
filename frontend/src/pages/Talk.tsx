@@ -187,6 +187,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       intent !== "CREDIT_GIVEN" &&
       intent !== "PAYMENT_RECEIVED" &&
       intent !== "CASH_SALE" &&
+      intent !== "MIXED_TRANSACTION" &&
       intent !== "CORRECTION" &&
       intent !== "UNDO"
     ) {
@@ -203,6 +204,13 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
         effectiveCustomer?.name || activeDraft.extraction.customer_name,
       selected_customer_id: effectiveCustomer?.id || null,
       amount: activeDraft.extraction.amount,
+      mixed_actions:
+        intent === "MIXED_TRANSACTION" && activeDraft.mixed_actions.length > 0
+          ? activeDraft.mixed_actions.map((m) => ({
+              transaction_type: m.transaction_type,
+              amount: m.amount_paise / 100,
+            }))
+          : null,
       target_transaction_id: effectiveTarget?.id || null,
       idempotency_key: activeDraft.draft_id,
       language,

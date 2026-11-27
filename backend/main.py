@@ -33,6 +33,7 @@ from schemas import (
     CustomerSummary,
     DailySummaryResponse,
     LastTransactionResponse,
+    MixedActionPreview,
     SettingsResponse,
     SettingsUpdateRequest,
     TargetTransactionPreview,
@@ -51,6 +52,7 @@ from voice import (
     build_disambiguation_readback,
     build_readback_text,
     build_target_disambiguation_readback,
+    parse_mixed_clauses,
     parse_voice_transcript,
 )
 
@@ -109,6 +111,11 @@ def localized_error(code: str, lang: AppLanguage = "hi") -> dict[str, str]:
             "hi": "Ek se zyada entries mili hain. Sahi transaction chunein.",
             "mr": "Ekahun adhik nondi sapadlya. Yogya nond nivda.",
             "en": "Multiple matching transactions found. Please select the exact entry.",
+        },
+        "ambiguous_mixed_transaction": {
+            "hi": "Dono len-den saaf nahi hain. Kripya rashi aur udhaar/jama phir se bolein.",
+            "mr": "Donhi vyavahar spashṭa nahit. Krupaya rakkam punha bola.",
+            "en": "Both transaction amounts and types must be clear. Please repeat.",
         },
     }
     bucket = messages.get(code, messages["invalid_input"])
@@ -275,9 +282,44 @@ async def parse_voice(payload: VoiceParseRequest):
         else None
     )
     formatted_amount = format_inr_from_paise(amount_paise) if amount_paise is not None else None
+    mixed_actions: list[MixedActionPreview] = []
+    if extraction.intent == "MIXED_TRANSACTION" and not extraction.needs_clarification:
+        parsed_pairs, is_ambig = parse_mixed_clauses(transcript)
+        if not is_ambig and len(parsed_pairs) >= 2:
+            mixed_actions = [
+                MixedActionPreview(
+                    transaction_type=tx_t,
+                    amount_paise=amt_p,
+                    formatted_amount=format_inr_from_paise(amt_p),
+                )
+                for tx_t, amt_p in parsed_pairs
+            ]
+        else:
+            if extraction.credit_added and extraction.credit_added > 0:
+                cp = rupees_to_paise(extraction.credit_added)
+                mixed_actions.append(
+                    MixedActionPreview(
+                        transaction_type="CREDIT_GIVEN",
+                        amount_paise=cp,
+                        formatted_amount=format_inr_from_paise(cp),
+                    )
+                )
+            if extraction.cash_received and extraction.cash_received > 0:
+                pp = rupees_to_paise(extraction.cash_received)
+                mixed_actions.append(
+                    MixedActionPreview(
+                        transaction_type="PAYMENT_RECEIVED",
+                        amount_paise=pp,
+                        formatted_amount=format_inr_from_paise(pp),
+                    )
+                )
+
     requires_confirmation = (
         not extraction.needs_clarification
-        and extraction.intent in {"CREDIT_GIVEN", "PAYMENT_RECEIVED", "CASH_SALE", "CORRECTION", "UNDO"}
+        and (
+            extraction.intent in {"CREDIT_GIVEN", "PAYMENT_RECEIVED", "CASH_SALE", "CORRECTION", "UNDO"}
+            or (extraction.intent == "MIXED_TRANSACTION" and len(mixed_actions) >= 2)
+        )
     )
     readback_text = build_readback_text(extraction, amount_paise)
 
@@ -379,6 +421,7 @@ async def parse_voice(payload: VoiceParseRequest):
         target_transaction=target_transaction,
         balance_query_result=balance_query_result,
         daily_summary=daily_summary,
+        mixed_actions=mixed_actions,
         readback_text=readback_text,
         db_mutated=False,
     )

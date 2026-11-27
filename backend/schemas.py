@@ -25,7 +25,14 @@ IntentType = Literal[
 ]
 
 TransactionType = Literal["CREDIT_GIVEN", "PAYMENT_RECEIVED", "CASH_SALE"]
-ConfirmIntentType = Literal["CREDIT_GIVEN", "PAYMENT_RECEIVED", "CASH_SALE", "CORRECTION", "UNDO"]
+ConfirmIntentType = Literal[
+    "CREDIT_GIVEN",
+    "PAYMENT_RECEIVED",
+    "CASH_SALE",
+    "MIXED_TRANSACTION",
+    "CORRECTION",
+    "UNDO",
+]
 LanguageDetected = Literal["hi", "mr", "en", "mixed"]
 AppLanguage = Literal["hi", "mr", "en"]
 ParserMode = Literal["gemini", "groq", "local_fallback"]
@@ -39,13 +46,15 @@ class LLMExtractionResult(BaseModel):
     intent: IntentType
     customer_name: Optional[str] = None
     amount: Optional[float] = Field(default=None, ge=0)
+    cash_received: Optional[float] = Field(default=None, ge=0)
+    credit_added: Optional[float] = Field(default=None, ge=0)
     transaction_type: Optional[TransactionType] = None
     language_detected: LanguageDetected = "hi"
     confidence: float = Field(ge=0.0, le=1.0)
     needs_clarification: bool = False
     clarification_question: Optional[str] = None
 
-    @field_validator("amount")
+    @field_validator("amount", "cash_received", "credit_added")
     @classmethod
     def validate_finite_amount(cls, value: Optional[float]) -> Optional[float]:
         if value is not None and (math.isnan(value) or math.isinf(value)):
@@ -108,6 +117,28 @@ class VoiceParseRequest(BaseModel):
     selected_customer_id: Optional[UUID] = None
 
 
+class MixedActionPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_type: TransactionType
+    amount_paise: int
+    formatted_amount: str
+
+
+class MixedActionConfirmInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_type: TransactionType
+    amount: float = Field(gt=0)
+
+    @field_validator("amount")
+    @classmethod
+    def validate_finite_item_amount(cls, value: float) -> float:
+        if math.isnan(value) or math.isinf(value):
+            raise ValueError("amount must be finite")
+        return value
+
+
 class VoiceDraftResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -126,6 +157,7 @@ class VoiceDraftResponse(BaseModel):
     target_transaction: Optional[TargetTransactionPreview] = None
     balance_query_result: Optional[CustomerCandidate] = None
     daily_summary: Optional[DailySummaryResponse] = None
+    mixed_actions: list[MixedActionPreview] = Field(default_factory=list)
     readback_text: str
     db_mutated: Literal[False] = False
 
@@ -140,6 +172,7 @@ class ConfirmTransactionRequest(BaseModel):
     customer_name: Optional[str] = None
     selected_customer_id: Optional[UUID] = None
     amount: Optional[float] = Field(default=None, gt=0)
+    mixed_actions: Optional[list[MixedActionConfirmInput]] = None
     target_transaction_id: Optional[UUID] = None
     idempotency_key: Optional[UUID] = None
     language: AppLanguage = "hi"
@@ -175,6 +208,8 @@ class ConfirmTransactionResponse(BaseModel):
     formatted_amount: str
     balance_paise: Optional[int] = None
     formatted_balance: Optional[str] = None
+    batch_id: Optional[str] = None
+    saved_transaction_ids: list[str] = Field(default_factory=list)
     spoken_confirmation: str
 
 

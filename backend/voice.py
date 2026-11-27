@@ -16,6 +16,7 @@ from utils import (
     format_inr_from_paise,
     normalize_amount_paise,
     normalize_customer_name,
+    rupees_to_paise,
 )
 
 SYSTEM_PROMPT = """You extract structured JSON for an Indian shopkeeper's digital khata (Bolta Bazaar).
@@ -24,6 +25,8 @@ Return ONLY a JSON object matching these exact keys:
   "intent": "CREDIT_GIVEN | PAYMENT_RECEIVED | CASH_SALE | MIXED_TRANSACTION | CORRECTION | UNDO | BALANCE_QUERY | LIST_OUTSTANDING | STOCK_ADD | STOCK_QUERY | REMINDER_DRAFT | DAILY_SUMMARY | UNKNOWN",
   "customer_name": string or null,
   "amount": number or null,
+  "cash_received": number or null,
+  "credit_added": number or null,
   "transaction_type": "CREDIT_GIVEN | PAYMENT_RECEIVED | CASH_SALE" or null,
   "language_detected": "hi | mr | en | mixed",
   "confidence": number between 0 and 1,
@@ -33,6 +36,7 @@ Return ONLY a JSON object matching these exact keys:
 Rules:
 - Never calculate balances or invent missing customer names or amounts.
 - If a speaker corrects an amount inline (e.g. '800 nahi 80'), extract the final corrected amount (80).
+- For mixed transactions (both credit and payment in one sentence), set intent="MIXED_TRANSACTION", credit_added, and cash_received.
 - If confidence is low or required info is missing, set needs_clarification=true and ask one short question in the user's language.
 - Do not include any extra properties."""
 
@@ -95,7 +99,7 @@ _CREDIT_RE = re.compile(
 )
 _KO_GIVEN_RE = re.compile(r"\bko\b.*\b(diye|diya|dile|दिए|दिले)\b", re.IGNORECASE)
 _CASH_SALE_RE = re.compile(r"\b(cash\s+sale|nakad|nagad|नकद|रोख)\b", re.IGNORECASE)
-_COMPOUND_JOINER_RE = re.compile(r"\b(aur|and|unhone|usne|phir|fir)\b", re.IGNORECASE)
+_CLAUSE_SPLIT_RE = re.compile(r"\b(?:aur|and|lekin|phir|fir)\b", re.IGNORECASE)
 _LEADING_PRONOUN_RE = re.compile(
     r"^\s*(?:maine|humne|main|hamne|me|mi|i)\s+",
     re.IGNORECASE,
@@ -178,15 +182,47 @@ def _extract_customer_name(transcript: str) -> Optional[str]:
     return raw_name
 
 
-def _is_multi_clause_compound(transcript: str) -> bool:
-    """Detect compound multi-transaction sentences (not inline 'nahi' corrections)."""
+def _classify_single_clause(clause: str) -> Optional[str]:
+    """Classify a single non-compound clause as CREDIT_GIVEN, PAYMENT_RECEIVED, or CASH_SALE."""
+    if _CASH_SALE_RE.search(clause):
+        return "CASH_SALE"
+    if _CREDIT_RE.search(clause) or (
+        _KO_GIVEN_RE.search(clause)
+        and not re.search(r"\b(wapas|waapas|return)\b", clause, re.IGNORECASE)
+    ):
+        return "CREDIT_GIVEN"
+    if _PAYMENT_RE.search(clause):
+        return "PAYMENT_RECEIVED"
+    return None
+
+
+def parse_mixed_clauses(transcript: str) -> tuple[list[tuple[str, int]], bool]:
+    """Parse compound multi-action sentences into [(transaction_type, amount_paise), ...].
+
+    Returns (actions, is_ambiguous). Only unambiguous >=2-action sentences return is_ambiguous=False.
+    """
     if re.search(r"\b(?:nahi|नहीं)\b", transcript, re.IGNORECASE):
-        return False
-    if not _COMPOUND_JOINER_RE.search(transcript):
-        return False
-    parts = _COMPOUND_JOINER_RE.split(transcript)
-    amount_clauses = sum(1 for part in parts if normalize_amount_paise(part) is not None)
-    return amount_clauses >= 2
+        return [], False
+    if not _CLAUSE_SPLIT_RE.search(transcript):
+        return [], False
+
+    raw_parts = [p.strip(" ,.") for p in _CLAUSE_SPLIT_RE.split(transcript) if p.strip(" ,.")]
+    if len(raw_parts) < 2:
+        return [], False
+
+    actions: list[tuple[str, int]] = []
+    for part in raw_parts:
+        amt_paise = normalize_amount_paise(part)
+        tx_type = _classify_single_clause(part)
+        if amt_paise is not None and tx_type is not None:
+            actions.append((tx_type, amt_paise))
+        elif amt_paise is not None or tx_type is not None:
+            # One half of a compound utterance is incomplete/ambiguous -> never save partial!
+            return [], True
+
+    if len(actions) >= 2:
+        return actions, False
+    return [], False
 
 
 def parse_with_local_fallback(
@@ -225,8 +261,9 @@ def parse_with_local_fallback(
             needs_clarification=False,
         )
 
-    # Compound / mixed multi-transaction utterances must clarify rather than drop an entry
-    if _is_multi_clause_compound(cleaned):
+    # Compound / mixed multi-transaction utterances
+    mixed_actions, mixed_ambiguous = parse_mixed_clauses(cleaned)
+    if mixed_ambiguous:
         return LLMExtractionResult(
             intent="MIXED_TRANSACTION",
             customer_name=customer_name,
@@ -234,6 +271,26 @@ def parse_with_local_fallback(
             confidence=0.5,
             needs_clarification=True,
             clarification_question=_clarification_prompt(lang, "single_entry"),
+        )
+    if mixed_actions:
+        if not customer_name:
+            return LLMExtractionResult(
+                intent="MIXED_TRANSACTION",
+                language_detected=lang,
+                confidence=0.55,
+                needs_clarification=True,
+                clarification_question=_clarification_prompt(lang, "customer"),
+            )
+        credit_total_paise = sum(amt for t, amt in mixed_actions if t == "CREDIT_GIVEN")
+        payment_total_paise = sum(amt for t, amt in mixed_actions if t == "PAYMENT_RECEIVED")
+        return LLMExtractionResult(
+            intent="MIXED_TRANSACTION",
+            customer_name=customer_name,
+            credit_added=(credit_total_paise / 100) if credit_total_paise else None,
+            cash_received=(payment_total_paise / 100) if payment_total_paise else None,
+            language_detected=lang,
+            confidence=0.9,
+            needs_clarification=False,
         )
 
     # Targeted correction ("Sharma ji ke 500 ko 50 kar do.") or pure inline correction ("500 nahi, 50 rupaye the.")
@@ -419,6 +476,29 @@ def build_readback_text(extraction: LLMExtractionResult, amount_paise: Optional[
         if extraction.language_detected == "mr":
             return f"{amount_label} rokh vikri. Barobar aahe ka?"
         return f"{amount_label} nakad bikri. Sahi hai?"
+
+    if extraction.intent == "MIXED_TRANSACTION":
+        parts = []
+        if extraction.credit_added:
+            c_label = format_inr_from_paise(rupees_to_paise(extraction.credit_added))
+            if extraction.language_detected == "en":
+                parts.append(f"{c_label} credit")
+            elif extraction.language_detected == "mr":
+                parts.append(f"{c_label} udhar")
+            else:
+                parts.append(f"{c_label} udhaar")
+        if extraction.cash_received:
+            p_label = format_inr_from_paise(rupees_to_paise(extraction.cash_received))
+            if extraction.language_detected == "en":
+                parts.append(f"{p_label} payment received")
+            else:
+                parts.append(f"{p_label} jama")
+        joined = " and ".join(parts) if extraction.language_detected == "en" else " aur ".join(parts)
+        if extraction.language_detected == "en":
+            return f"{name}: {joined}. Is this right?"
+        if extraction.language_detected == "mr":
+            return f"{name}: {' aani '.join(parts)}. Barobar aahe ka?"
+        return f"{name}: {joined}. Sahi hai?"
 
     if extraction.intent == "UNDO":
         prefix = f"{name} ki " if name else ""

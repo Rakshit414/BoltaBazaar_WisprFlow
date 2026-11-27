@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable, Mapping, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from customers import (
@@ -463,11 +463,12 @@ def _build_spoken_confirmation(
 def _build_duplicate_response(conn: Any, audit_row: Mapping[str, Any], lang: AppLanguage) -> ConfirmTransactionResponse:
     tx_id = audit_row.get("replacement_transaction_id") or audit_row.get("target_transaction_id")
     tx_row = None
+    batch_rows: list[Mapping[str, Any]] = []
     if tx_id:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise
+                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise, t.batch_id
                 FROM transactions t
                 LEFT JOIN customers c ON c.id = t.customer_id
                 WHERE t.id = %(tx_id)s;
@@ -475,14 +476,28 @@ def _build_duplicate_response(conn: Any, audit_row: Mapping[str, Any], lang: App
                 {"tx_id": str(tx_id)},
             )
             tx_row = cur.fetchone()
+            if tx_row and tx_row.get("batch_id"):
+                cur.execute(
+                    """
+                    SELECT id, type, amount_paise
+                    FROM transactions
+                    WHERE batch_id = %(batch_id)s
+                    ORDER BY created_at ASC;
+                    """,
+                    {"batch_id": str(tx_row["batch_id"])},
+                )
+                batch_rows = cur.fetchall()
 
-    amt = int(tx_row["amount_paise"]) if tx_row else 0
+    amt = sum(int(r["amount_paise"]) for r in batch_rows) if batch_rows else (int(tx_row["amount_paise"]) if tx_row else 0)
     formatted_amt = format_inr_from_paise(amt) if amt else "₹0"
     cust_id = str(tx_row["customer_id"]) if tx_row and tx_row.get("customer_id") else None
     cust_name = tx_row.get("customer_name") if tx_row else None
     bal = get_customer_balance_paise(conn, cust_id) if cust_id else None
     formatted_bal = format_inr_from_paise(bal) if bal is not None else None
     action = audit_row["action"]
+    saved_ids = [str(r["id"]) for r in batch_rows] if batch_rows else (
+        [str(audit_row["replacement_transaction_id"])] if audit_row.get("replacement_transaction_id") else []
+    )
 
     return ConfirmTransactionResponse(
         status="duplicate_ignored",
@@ -497,6 +512,8 @@ def _build_duplicate_response(conn: Any, audit_row: Mapping[str, Any], lang: App
         formatted_amount=formatted_amt,
         balance_paise=bal,
         formatted_balance=formatted_bal,
+        batch_id=str(tx_row["batch_id"]) if tx_row and tx_row.get("batch_id") else None,
+        saved_transaction_ids=saved_ids,
         spoken_confirmation=_build_spoken_confirmation(
             lang, action, cust_name, formatted_amt, formatted_bal, tx_row["type"] if tx_row else None
         ),
@@ -693,6 +710,85 @@ def _execute_confirmed_mutation(conn: Any, req: ConfirmTransactionRequest) -> Co
             formatted_balance=formatted_bal,
             spoken_confirmation=_build_spoken_confirmation(
                 req.language, "CORRECT", cust_name, formatted_amt, formatted_bal, tx_type
+            ),
+        )
+
+    # 3B. MIXED_TRANSACTION flow (atomic multi-entry save with shared batch_id)
+    if req.intent == "MIXED_TRANSACTION":
+        from voice import parse_mixed_clauses
+
+        parsed_actions, is_ambiguous = parse_mixed_clauses(req.raw_transcript)
+        if is_ambiguous:
+            raise LedgerBusinessError("ambiguous_mixed_transaction")
+
+        actions: list[tuple[str, int]] = []
+        if len(parsed_actions) >= 2:
+            actions = parsed_actions
+        elif req.mixed_actions and len(req.mixed_actions) >= 2:
+            for item in req.mixed_actions:
+                amt_p = rupees_to_paise(item.amount)
+                if amt_p <= 0:
+                    raise LedgerBusinessError("missing_amount")
+                actions.append((item.transaction_type, amt_p))
+        else:
+            raise LedgerBusinessError("ambiguous_mixed_transaction")
+
+        cust_id, cust_name, customer_created = _resolve_customer_for_mutation(
+            conn, req, required=True
+        )
+        batch_id = str(uuid4())
+        saved_ids: list[str] = []
+
+        with conn.cursor() as cur:
+            for idx, (tx_type, amt_paise) in enumerate(actions):
+                cur.execute(
+                    """
+                    INSERT INTO transactions (customer_id, type, amount_paise, raw_transcript, batch_id)
+                    VALUES (%(customer_id)s, %(type)s, %(amount_paise)s, %(raw_transcript)s, %(batch_id)s)
+                    RETURNING id;
+                    """,
+                    {
+                        "customer_id": cust_id,
+                        "type": tx_type,
+                        "amount_paise": amt_paise,
+                        "raw_transcript": req.raw_transcript,
+                        "batch_id": batch_id,
+                    },
+                )
+                new_tx_id = str(cur.fetchone()["id"])
+                saved_ids.append(new_tx_id)
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs (action, replacement_transaction_id, raw_transcript, idempotency_key)
+                    VALUES ('CREATE', %(tx_id)s, %(raw_transcript)s, %(idempotency_key)s);
+                    """,
+                    {
+                        "tx_id": new_tx_id,
+                        "raw_transcript": req.raw_transcript,
+                        "idempotency_key": str(req.idempotency_key) if (idx == 0 and req.idempotency_key) else None,
+                    },
+                )
+
+        bal = get_customer_balance_paise(conn, cust_id) if cust_id else None
+        total_moved_paise = sum(amt for _, amt in actions)
+        formatted_amt = format_inr_from_paise(total_moved_paise)
+        formatted_bal = format_inr_from_paise(bal) if bal is not None else None
+        return ConfirmTransactionResponse(
+            status="saved",
+            action="CREATE",
+            transaction_id=saved_ids[0],
+            customer_id=cust_id,
+            customer_name=cust_name,
+            customer_created=customer_created,
+            transaction_type=actions[0][0],
+            amount_paise=total_moved_paise,
+            formatted_amount=formatted_amt,
+            balance_paise=bal,
+            formatted_balance=formatted_bal,
+            batch_id=batch_id,
+            saved_transaction_ids=saved_ids,
+            spoken_confirmation=_build_spoken_confirmation(
+                req.language, "CREATE", cust_name, formatted_amt, formatted_bal, actions[0][0]
             ),
         )
 

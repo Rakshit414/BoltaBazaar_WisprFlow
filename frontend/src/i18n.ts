@@ -24,6 +24,7 @@ export interface UIStrings {
   creditLabel: string;
   paymentLabel: string;
   cashSaleLabel: string;
+  mixedLabel: string;
   correctionLabel: string;
   undoLabel: string;
   balanceQueryLabel: string;
@@ -86,6 +87,7 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     creditLabel: "उधार दिया",
     paymentLabel: "जमा मिला",
     cashSaleLabel: "नकद बिक्री",
+    mixedLabel: "उधार + जमा",
     correctionLabel: "सुधार (बदलें)",
     undoLabel: "पिछला हटाएं",
     balanceQueryLabel: "बाकी हिसाब",
@@ -146,6 +148,7 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     creditLabel: "उधार दिले",
     paymentLabel: "जमा झाले",
     cashSaleLabel: "रोख विक्री",
+    mixedLabel: "उधार + जमा",
     correctionLabel: "दुरुस्ती",
     undoLabel: "मागील रद्द करा",
     balanceQueryLabel: "बाकी हिशोब",
@@ -206,6 +209,7 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     creditLabel: "Credit Given (Udhaar)",
     paymentLabel: "Payment Received",
     cashSaleLabel: "Cash Sale",
+    mixedLabel: "Credit + Payment",
     correctionLabel: "Correction",
     undoLabel: "Undo Last Entry",
     balanceQueryLabel: "Balance Check",

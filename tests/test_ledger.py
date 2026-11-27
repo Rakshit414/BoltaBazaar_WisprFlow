@@ -96,9 +96,16 @@ class FakeCursor:
             ][:1]
             return
 
-        if q.startswith("SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise FROM transactions t"):
+        if q.startswith("SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise, t.batch_id FROM transactions t"):
             tx_id = params.get("tx_id")
             self._results = [self._join_tx(t) for t in self.db.transactions if str(t["id"]) == str(tx_id)]
+            return
+
+        if q.startswith("SELECT id, type, amount_paise FROM transactions WHERE batch_id"):
+            bid = str(params["batch_id"])
+            rows = [t for t in self.db.transactions if str(t.get("batch_id")) == bid]
+            rows.sort(key=lambda x: x["created_at"])
+            self._results = rows
             return
 
         if q.startswith("SELECT type, amount_paise, voided_at, created_at FROM transactions"):
@@ -178,7 +185,7 @@ class FakeCursor:
                 "created_at": self.db.next_ts(),
                 "voided_at": None,
                 "supersedes_id": sup_id,
-                "batch_id": None,
+                "batch_id": params.get("batch_id"),
             }
             self.db.transactions.append(new_t)
             self._results = [{"id": new_t["id"]}]
@@ -906,6 +913,104 @@ def test_daily_summary_ist_boundaries_voided_exclusion_and_voice_query(monkeypat
     assert v_body["db_mutated"] is False
     assert v_body["daily_summary"]["credit_given_today_paise"] == 50000
     assert "₹500" in v_body["readback_text"]
+
+
+def test_mixed_transaction_atomic_save_ambiguity_and_rollback(monkeypatch):
+    db = _wire_fake_db(monkeypatch)
+    client = TestClient(main.app)
+
+    transcript = "Gupta ji ko 500 ka maal diya aur unhone 200 diye."
+    parsed = client.post("/api/voice/parse", json={"transcript": transcript})
+    assert parsed.status_code == 200
+    draft = parsed.json()
+    assert draft["db_mutated"] is False
+    assert draft["requires_confirmation"] is True
+    assert len(draft["mixed_actions"]) == 2
+    assert len(db.transactions) == 0
+
+    # Ambiguous mixed confirmation must reject and save 0 rows
+    bad = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "MIXED_TRANSACTION",
+            "raw_transcript": "Gupta ji ko 500 ka maal diya aur unhone kuch diye.",
+            "customer_name": "Gupta ji",
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert bad.status_code == 400
+    assert bad.json()["error"]["code"] == "ambiguous_mixed_transaction"
+    assert len(db.transactions) == 0
+
+    # Atomic confirm saves BOTH ₹500 credit + ₹200 payment with shared batch_id -> net ₹300
+    idem = draft["draft_id"]
+    ok = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "MIXED_TRANSACTION",
+            "raw_transcript": transcript,
+            "customer_name": draft["extraction"]["customer_name"],
+            "mixed_actions": [
+                {"transaction_type": m["transaction_type"], "amount": m["amount_paise"] / 100}
+                for m in draft["mixed_actions"]
+            ],
+            "idempotency_key": idem,
+            "language": "hi",
+        },
+    )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["status"] == "saved"
+    assert len(body["saved_transaction_ids"]) == 2
+    assert body["batch_id"] is not None
+    assert body["balance_paise"] == 30000
+    assert body["formatted_balance"] == "₹300"
+    assert len(db.transactions) == 2
+
+    # Duplicate confirm with same idempotency_key returns both saved_transaction_ids
+    dup = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "MIXED_TRANSACTION",
+            "raw_transcript": transcript,
+            "customer_name": draft["extraction"]["customer_name"],
+            "idempotency_key": idem,
+            "language": "hi",
+        },
+    )
+    assert dup.status_code == 200
+    assert dup.json()["status"] == "duplicate_ignored"
+    assert len(dup.json()["saved_transaction_ids"]) == 2
+    assert len(db.transactions) == 2
+
+    # Rollback test: failure on second insert rolls back customer + first insert
+    db2 = InMemoryDB()
+    conn2 = FakeConnection(db2)
+    orig_insert_count = {"n": 0}
+    orig_exec = FakeCursor.execute
+
+    def failing_second_tx_insert(self, sql, params=None):
+        if "INSERT INTO transactions" in sql:
+            orig_insert_count["n"] += 1
+            if orig_insert_count["n"] == 2:
+                raise RuntimeError("Simulated mid-batch DB failure")
+        return orig_exec(self, sql, params)
+
+    monkeypatch.setattr(FakeCursor, "execute", failing_second_tx_insert)
+    with pytest.raises(RuntimeError):
+        confirm_transaction(
+            conn2,
+            ConfirmTransactionRequest(
+                intent="MIXED_TRANSACTION",
+                raw_transcript="Verma ji ko 500 ka maal diya aur unhone 200 diye.",
+                customer_name="Verma ji",
+                idempotency_key=uuid4(),
+            ),
+        )
+    assert len(db2.customers) == 0
+    assert len(db2.transactions) == 0
+    assert len(db2.audit_logs) == 0
 
 
 @pytest.mark.skipif(

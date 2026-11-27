@@ -49,6 +49,17 @@ export interface DailySummaryResponse {
   spoken_summary: string;
 }
 
+export interface MixedActionPreview {
+  transaction_type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE";
+  amount_paise: number;
+  formatted_amount: string;
+}
+
+export interface MixedActionConfirmInput {
+  transaction_type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE";
+  amount: number;
+}
+
 export interface VoiceDraftResponse {
   draft_id: string;
   parser_mode: "gemini" | "groq" | "local_fallback";
@@ -65,16 +76,18 @@ export interface VoiceDraftResponse {
   target_transaction: TargetTransactionPreview | null;
   balance_query_result: CustomerCandidate | null;
   daily_summary: DailySummaryResponse | null;
+  mixed_actions: MixedActionPreview[];
   readback_text: string;
   db_mutated: false;
 }
 
 export interface ConfirmTransactionPayload {
-  intent: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE" | "CORRECTION" | "UNDO";
+  intent: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE" | "MIXED_TRANSACTION" | "CORRECTION" | "UNDO";
   raw_transcript: string;
   customer_name?: string | null;
   selected_customer_id?: string | null;
   amount?: number | null;
+  mixed_actions?: MixedActionConfirmInput[] | null;
   target_transaction_id?: string | null;
   idempotency_key?: string;
   language: AppLanguage;
@@ -93,6 +106,8 @@ export interface ConfirmTransactionResponse {
   formatted_amount: string;
   balance_paise: number | null;
   formatted_balance: string | null;
+  batch_id?: string | null;
+  saved_transaction_ids?: string[];
   spoken_confirmation: string;
 }
 

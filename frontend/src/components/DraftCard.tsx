@@ -49,7 +49,9 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         ? strings.undoLabel
         : extraction.intent === "BALANCE_QUERY"
           ? strings.balanceQueryLabel
-          : formatTxType(extraction.transaction_type) || extraction.intent;
+          : extraction.intent === "MIXED_TRANSACTION"
+            ? strings.mixedLabel
+            : formatTxType(extraction.transaction_type) || extraction.intent;
 
   const isCredit = extraction.transaction_type === "CREDIT_GIVEN";
   const activeTarget = selectedTarget || draft.target_transaction;
@@ -119,7 +121,7 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         </div>
       )}
 
-      {formatted_amount && !draft.balance_query_result && (
+      {formatted_amount && !draft.balance_query_result && draft.mixed_actions.length === 0 && (
         <p
           className={`mt-1 text-4xl font-black ${
             isCredit ? "text-red-700" : "text-emerald-700"
@@ -127,6 +129,30 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         >
           {formatted_amount}
         </p>
+      )}
+
+      {draft.mixed_actions.length > 0 && (
+        <div className="mt-3 flex flex-col gap-2">
+          {draft.mixed_actions.map((item, idx) => (
+            <div
+              key={`${item.transaction_type}-${idx}`}
+              className="flex items-center justify-between rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5"
+            >
+              <span className="text-base font-extrabold text-slate-900">
+                {formatTxType(item.transaction_type)}
+              </span>
+              <span
+                className={`text-2xl font-black ${
+                  item.transaction_type === "CREDIT_GIVEN"
+                    ? "text-red-700"
+                    : "text-emerald-700"
+                }`}
+              >
+                {item.formatted_amount}
+              </span>
+            </div>
+          ))}
+        </div>
       )}
 
       <p className="mt-1 text-lg font-bold text-slate-800">{typeLabel}</p>
