@@ -5,6 +5,13 @@ const API_BASE = (
   (import.meta.env.DEV ? "http://localhost:8000" : "")
 ).replace(/\/+$/, "");
 
+function apiUrl(path: string): string {
+  if (!API_BASE && import.meta.env.PROD) {
+    throw new ApiRequestError("Backend API URL is not configured (VITE_API_URL).", 0);
+  }
+  return `${API_BASE}${path}`;
+}
+
 export interface LLMExtraction {
   intent: string;
   customer_name: string | null;
@@ -199,7 +206,7 @@ async function parseErrorResponse(res: Response, fallbackMsg: string): Promise<A
 }
 
 export async function fetchSettings(): Promise<SettingsResponse> {
-  const res = await fetch(`${API_BASE}/api/settings`);
+  const res = await fetch(apiUrl("/api/settings"));
   if (!res.ok) {
     throw await parseErrorResponse(res, "Failed to load settings");
   }
@@ -207,7 +214,7 @@ export async function fetchSettings(): Promise<SettingsResponse> {
 }
 
 export async function updateSettings(language: AppLanguage): Promise<SettingsResponse> {
-  const res = await fetch(`${API_BASE}/api/settings`, {
+  const res = await fetch(apiUrl("/api/settings"), {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ language }),
@@ -223,7 +230,7 @@ export async function parseVoiceTranscript(
   languageHint?: AppLanguage,
   selectedCustomerId?: string | null
 ): Promise<VoiceDraftResponse> {
-  const res = await fetch(`${API_BASE}/api/voice/parse`, {
+  const res = await fetch(apiUrl("/api/voice/parse"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -241,7 +248,7 @@ export async function parseVoiceTranscript(
 export async function confirmTransaction(
   payload: ConfirmTransactionPayload
 ): Promise<ConfirmTransactionResponse> {
-  const res = await fetch(`${API_BASE}/api/transactions/confirm`, {
+  const res = await fetch(apiUrl("/api/transactions/confirm"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -254,7 +261,7 @@ export async function confirmTransaction(
 
 export async function fetchCustomers(query?: string): Promise<CustomerSummary[]> {
   const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-  const res = await fetch(`${API_BASE}/api/customers${qs}`);
+  const res = await fetch(apiUrl(`/api/customers${qs}`));
   if (!res.ok) {
     throw await parseErrorResponse(res, "Could not load customers");
   }
@@ -262,7 +269,7 @@ export async function fetchCustomers(query?: string): Promise<CustomerSummary[]>
 }
 
 export async function fetchCustomerHistory(customerId: string): Promise<CustomerHistoryResponse> {
-  const res = await fetch(`${API_BASE}/api/customers/${encodeURIComponent(customerId)}/history`);
+  const res = await fetch(apiUrl(`/api/customers/${encodeURIComponent(customerId)}/history`));
   if (!res.ok) {
     throw await parseErrorResponse(res, "Could not load customer history");
   }
@@ -275,7 +282,7 @@ export async function fetchDailySummary(
 ): Promise<DailySummaryResponse> {
   const params = new URLSearchParams({ language });
   if (date) params.set("date", date);
-  const res = await fetch(`${API_BASE}/api/summary/daily?${params.toString()}`);
+  const res = await fetch(apiUrl(`/api/summary/daily?${params.toString()}`));
   if (!res.ok) {
     throw await parseErrorResponse(res, "Could not load daily summary");
   }
@@ -287,7 +294,7 @@ export async function updateCustomerPhone(
   phone: string
 ): Promise<CustomerSummary> {
   const res = await fetch(
-    `${API_BASE}/api/customers/${encodeURIComponent(customerId)}/phone`,
+    apiUrl(`/api/customers/${encodeURIComponent(customerId)}/phone`),
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -306,7 +313,7 @@ export async function createCustomerReminder(
 ): Promise<ReminderDraftResponse> {
   const params = new URLSearchParams({ language });
   const res = await fetch(
-    `${API_BASE}/api/customers/${encodeURIComponent(customerId)}/reminder?${params.toString()}`,
+    apiUrl(`/api/customers/${encodeURIComponent(customerId)}/reminder?${params.toString()}`),
     { method: "POST" }
   );
   if (!res.ok) {

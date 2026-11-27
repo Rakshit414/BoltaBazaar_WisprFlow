@@ -236,8 +236,10 @@ export function interpretVoiceConfirmation(text: string): "confirm" | "reject" |
 export const DEMO_FALLBACK_UTTERANCES = [
   "Sharma ji ne 500 rupaye udhaar liye.",
   "Gupta ji ne 300 rupaye diye.",
+  "Gupta ji ko 500 ka maal diya aur unhone 200 diye.",
   "Verma ji ko derh sau ka samaan udhaar diya.",
   "Sharma ji ka kitna baaki hai?",
   "500 nahi, 50 rupaye the.",
   "Ruko, pichla transaction hata do.",
+  "Aaj ka hisaab batao",
 ];

@@ -8,11 +8,17 @@ import { fetchSettings, updateSettings } from "./services/api";
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ScreenTab>("talk");
-  const [language, setLanguage] = useState<AppLanguage>("hi");
+  const [language, setLanguage] = useState<AppLanguage>(() => {
+    const stored = typeof window !== "undefined" ? window.localStorage.getItem("bolta_lang") : null;
+    return stored === "hi" || stored === "mr" || stored === "en" ? stored : "hi";
+  });
 
   useEffect(() => {
     fetchSettings()
-      .then((res) => setLanguage(res.language))
+      .then((res) => {
+        setLanguage(res.language);
+        window.localStorage.setItem("bolta_lang", res.language);
+      })
       .catch(() => {
         // Keep safe local default when backend is offline
       });
@@ -22,8 +28,9 @@ export const App: React.FC = () => {
 
   function handleLanguageChange(nextLang: AppLanguage) {
     setLanguage(nextLang);
+    window.localStorage.setItem("bolta_lang", nextLang);
     updateSettings(nextLang).catch(() => {
-      // Non-blocking on Day 1
+      // Non-blocking when offline
     });
   }
 

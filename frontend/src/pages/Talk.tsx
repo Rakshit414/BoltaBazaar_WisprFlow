@@ -475,14 +475,14 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
         />
       )}
 
-      <section
-        aria-label={strings.fallbackHeader}
+      <details
+        open={!micSupported}
         className="mt-2 w-full rounded-2xl border border-slate-300 bg-white/80 p-4"
       >
-        <p className="mb-2 text-sm font-bold text-slate-700">
+        <summary className="cursor-pointer select-none text-sm font-bold text-slate-700">
           {strings.fallbackHeader}
-        </p>
-        <div className="flex flex-col gap-2">
+        </summary>
+        <div className="mt-3 flex flex-col gap-2">
           {DEMO_FALLBACK_UTTERANCES.map((phrase) => (
             <button
               key={phrase}
@@ -495,7 +495,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
             </button>
           ))}
         </div>
-      </section>
+      </details>
     </div>
   );
 };
