@@ -1,17 +1,33 @@
-"""FastAPI application entrypoint for Bolta Bazaar (Day 1 Foundation)."""
+"""FastAPI application entrypoint for Bolta Bazaar (Day 2 Ledger Integration)."""
 
 from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
+from typing import Optional
+from uuid import UUID
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from customers import list_customers_with_balances, resolve_customer_match
 from database import check_db_health, get_connection, init_schema
+from ledger import (
+    AmbiguousCustomerError,
+    LedgerBusinessError,
+    confirm_transaction,
+    get_customer_history,
+    get_last_active_transaction,
+)
 from schemas import (
     AppLanguage,
+    ConfirmTransactionRequest,
+    ConfirmTransactionResponse,
+    CustomerCandidate,
+    CustomerHistoryResponse,
+    CustomerSummary,
+    LastTransactionResponse,
     SettingsResponse,
     SettingsUpdateRequest,
     VoiceDraftResponse,
@@ -23,7 +39,12 @@ from utils import (
     normalize_customer_name,
     rupees_to_paise,
 )
-from voice import build_readback_text, parse_voice_transcript
+from voice import (
+    build_balance_readback,
+    build_disambiguation_readback,
+    build_readback_text,
+    parse_voice_transcript,
+)
 
 # Safe in-memory fallback when starting without PostgreSQL configured
 _DEFAULT_SETTINGS = {"language": "hi", "onboarding_completed": False}
@@ -37,9 +58,39 @@ def localized_error(code: str, lang: AppLanguage = "hi") -> dict[str, str]:
             "en": "Could not understand that. Please try again.",
         },
         "db_unavailable": {
-            "hi": "Khata database abhi connect nahi hai. Thodi der baad koshish karein.",
-            "mr": "Khata database sadhya connect nahi. Thodya velane punha prayatna kara.",
-            "en": "Ledger database is currently unavailable. Please retry shortly.",
+            "hi": "Khata database abhi connect nahi hai. PostgreSQL chalu karein ya thodi der baad koshish karein.",
+            "mr": "Khata database sadhya connect nahi. PostgreSQL suru kara kinva nantar prayatna kara.",
+            "en": "Ledger database is currently unavailable. Start PostgreSQL and retry.",
+        },
+        "missing_amount": {
+            "hi": "Rashi samajh nahi aayi. Kripya rupaye phir se bolein.",
+            "mr": "Rakkam samajli nahi. Krupaya rupaye punha bola.",
+            "en": "Amount was not clear. Please repeat the rupees.",
+        },
+        "missing_customer": {
+            "hi": "Grahak ka naam nahi mila. Naam phir se bolein.",
+            "mr": "Grahakache naav milale nahi. Naav punha bola.",
+            "en": "Customer name is missing. Please repeat the customer name.",
+        },
+        "customer_not_found": {
+            "hi": "Yeh grahak khate mein nahi mila.",
+            "mr": "Ha grahak khatyat sapadla nahi.",
+            "en": "Customer was not found in the ledger.",
+        },
+        "no_active_transaction": {
+            "hi": "Badalne ya hatane ke liye koi pichla transaction nahi mila.",
+            "mr": "Badalnyasathi kinva kadhnyasathi magil nond milali nahi.",
+            "en": "No active transaction found to update or undo.",
+        },
+        "already_voided": {
+            "hi": "Yeh transaction pehle hi hataya ya badla ja chuka hai.",
+            "mr": "Hi nond aadhi radda kinva badalali aahe.",
+            "en": "This transaction has already been voided.",
+        },
+        "ambiguous_customer": {
+            "hi": "Ek se zyada grahak mile. Sahi grahak chunein.",
+            "mr": "Ekahun adhik grahak sapadle. Yogya grahak nivda.",
+            "en": "Multiple matching customers found. Please select one.",
         },
     }
     bucket = messages.get(code, messages["invalid_input"])
@@ -51,7 +102,6 @@ def localized_error(code: str, lang: AppLanguage = "hi") -> dict[str, str]:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Initialize schema if PostgreSQL is reachable; never crash startup if absent
     ok, _ = check_db_health()
     if ok:
         try:
@@ -63,8 +113,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Bolta Bazaar API",
-    version="0.1.0",
-    description="Voice-first digital munshi backend (Day 1 Foundation)",
+    version="0.2.0",
+    description="Voice-first digital munshi backend (Day 2 Ledger)",
     lifespan=lifespan,
 )
 
@@ -84,6 +134,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _to_candidate(row: dict) -> CustomerCandidate:
+    bal = int(row["balance_paise"])
+    return CustomerCandidate(
+        id=str(row["id"]),
+        name=row["name"],
+        balance_paise=bal,
+        formatted_balance=format_inr_from_paise(bal),
+    )
 
 
 @app.get("/api/health")
@@ -164,8 +224,8 @@ def update_settings(payload: SettingsUpdateRequest) -> SettingsResponse:
 async def parse_voice(payload: VoiceParseRequest):
     """Read-only endpoint: parses speech transcript into a validated draft. Never mutates DB."""
     transcript = payload.transcript.strip()
+    lang: AppLanguage = payload.language_hint or "hi"
     if not transcript:
-        lang = payload.language_hint or "hi"
         return JSONResponse(status_code=400, content={"error": localized_error("invalid_input", lang)})
 
     extraction, parser_mode = await parse_voice_transcript(transcript, payload.language_hint)
@@ -187,6 +247,54 @@ async def parse_voice(payload: VoiceParseRequest):
     )
     readback_text = build_readback_text(extraction, amount_paise)
 
+    disambiguation_required = False
+    customer_candidates: list[CustomerCandidate] = []
+    matched_customer: Optional[CustomerCandidate] = None
+    target_transaction = None
+    balance_query_result: Optional[CustomerCandidate] = None
+
+    db_ok, _ = check_db_health()
+    if db_ok and not extraction.needs_clarification:
+        try:
+            with get_connection() as conn:
+                if extraction.customer_name:
+                    all_customers = list_customers_with_balances(conn)
+                    status_match, candidates = resolve_customer_match(
+                        extraction.customer_name, all_customers
+                    )
+                    if status_match == "ambiguous":
+                        disambiguation_required = True
+                        customer_candidates = [_to_candidate(c) for c in candidates]
+                        requires_confirmation = False
+                        readback_text = build_disambiguation_readback(
+                            extraction.customer_name,
+                            [c.name for c in customer_candidates],
+                            extraction.language_detected,
+                        )
+                    elif status_match == "matched":
+                        matched_customer = _to_candidate(candidates[0])
+
+                if extraction.intent == "BALANCE_QUERY" and not disambiguation_required:
+                    if matched_customer is not None:
+                        balance_query_result = matched_customer
+                        readback_text = build_balance_readback(
+                            matched_customer.name,
+                            matched_customer.balance_paise,
+                            extraction.language_detected,
+                        )
+                    elif extraction.customer_name:
+                        readback_text = localized_error("customer_not_found", lang)["message"]
+
+                if extraction.intent in {"CORRECTION", "UNDO"}:
+                    target_cid = matched_customer.id if matched_customer else None
+                    target_transaction = get_last_active_transaction(conn, target_cid)
+                    if target_transaction is None:
+                        requires_confirmation = False
+                        readback_text = localized_error("no_active_transaction", lang)["message"]
+        except Exception:
+            # Keep parse safe and non-blocking even if DB lookup has a transient error
+            pass
+
     return VoiceDraftResponse(
         parser_mode=parser_mode,
         extraction=extraction,
@@ -194,6 +302,93 @@ async def parse_voice(payload: VoiceParseRequest):
         formatted_amount=formatted_amount,
         normalized_customer_name=normalized_name,
         requires_confirmation=requires_confirmation,
+        disambiguation_required=disambiguation_required,
+        customer_candidates=customer_candidates,
+        matched_customer=matched_customer,
+        target_transaction=target_transaction,
+        balance_query_result=balance_query_result,
         readback_text=readback_text,
         db_mutated=False,
     )
+
+
+@app.post("/api/transactions/confirm", response_model=ConfirmTransactionResponse)
+def confirm_transaction_endpoint(payload: ConfirmTransactionRequest):
+    """Explicit confirmation endpoint: validates draft and persists atomically to PostgreSQL."""
+    lang: AppLanguage = payload.language
+    db_ok, _ = check_db_health()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", lang)})
+
+    try:
+        with get_connection() as conn:
+            return confirm_transaction(conn, payload)
+    except AmbiguousCustomerError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": localized_error("ambiguous_customer", lang),
+                "candidates": [_to_candidate(c).model_dump() for c in exc.candidates],
+            },
+        )
+    except LedgerBusinessError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"error": localized_error(exc.code, lang)},
+        )
+    except Exception:
+        return JSONResponse(
+            status_code=500,
+            content={"error": localized_error("db_unavailable", lang)},
+        )
+
+
+@app.get("/api/customers", response_model=list[CustomerSummary])
+def list_customers(q: Optional[str] = Query(default=None)):
+    """Return real customer balances calculated from active ledger rows."""
+    db_ok, _ = check_db_health()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
+
+    with get_connection() as conn:
+        rows = list_customers_with_balances(conn, q)
+    return [
+        CustomerSummary(
+            id=row["id"],
+            name=row["name"],
+            balance_paise=row["balance_paise"],
+            formatted_balance=row["formatted_balance"],
+            transaction_count=row["transaction_count"],
+            last_transaction_type=row.get("last_transaction_type"),
+            last_transaction_amount_paise=row.get("last_transaction_amount_paise"),
+            last_transaction_formatted_amount=row.get("last_transaction_formatted_amount"),
+            last_transaction_at=row.get("last_transaction_at"),
+        )
+        for row in rows
+    ]
+
+
+@app.get("/api/customers/{customer_id}/history", response_model=CustomerHistoryResponse)
+def customer_history(customer_id: UUID):
+    """Return customer summary and append-only transaction history."""
+    db_ok, _ = check_db_health()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
+
+    with get_connection() as conn:
+        history = get_customer_history(conn, customer_id)
+    if history is None:
+        return JSONResponse(status_code=404, content={"error": localized_error("customer_not_found", "hi")})
+    return history
+
+
+@app.get("/api/transactions/last", response_model=LastTransactionResponse)
+def last_transaction():
+    """Return the latest non-voided transaction for correction/undo verification."""
+    db_ok, _ = check_db_health()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
+
+    with get_connection() as conn:
+        tx = get_last_active_transaction(conn)
+    return LastTransactionResponse(transaction=tx)

@@ -1,10 +1,15 @@
 import React from "react";
 import { UIStrings } from "../i18n";
-import { VoiceDraftResponse } from "../services/api";
+import { CustomerCandidate, VoiceDraftResponse } from "../services/api";
 
 interface DraftCardProps {
   draft: VoiceDraftResponse;
   strings: UIStrings;
+  isSaving: boolean;
+  isVoiceConfirmListening: boolean;
+  selectedCustomer: CustomerCandidate | null;
+  onSelectCandidate: (candidate: CustomerCandidate) => void;
+  onStartVoiceConfirm: () => void;
   onConfirm: () => void;
   onReject: () => void;
 }
@@ -12,21 +17,42 @@ interface DraftCardProps {
 export const DraftCard: React.FC<DraftCardProps> = ({
   draft,
   strings,
+  isSaving,
+  isVoiceConfirmListening,
+  selectedCustomer,
+  onSelectCandidate,
+  onStartVoiceConfirm,
   onConfirm,
   onReject,
 }) => {
   const { extraction, formatted_amount, readback_text } = draft;
 
   const typeLabel =
-    extraction.transaction_type === "CREDIT_GIVEN"
-      ? strings.creditLabel
-      : extraction.transaction_type === "PAYMENT_RECEIVED"
-        ? strings.paymentLabel
-        : extraction.transaction_type === "CASH_SALE"
-          ? strings.cashSaleLabel
-          : extraction.intent;
+    extraction.intent === "CORRECTION"
+      ? strings.correctionLabel
+      : extraction.intent === "UNDO"
+        ? strings.undoLabel
+        : extraction.intent === "BALANCE_QUERY"
+          ? strings.balanceQueryLabel
+          : extraction.transaction_type === "CREDIT_GIVEN"
+            ? strings.creditLabel
+            : extraction.transaction_type === "PAYMENT_RECEIVED"
+              ? strings.paymentLabel
+              : extraction.transaction_type === "CASH_SALE"
+                ? strings.cashSaleLabel
+                : extraction.intent;
 
   const isCredit = extraction.transaction_type === "CREDIT_GIVEN";
+  const displayName =
+    selectedCustomer?.name ||
+    draft.matched_customer?.name ||
+    draft.balance_query_result?.name ||
+    extraction.customer_name;
+
+  const needsSelection =
+    draft.disambiguation_required &&
+    draft.customer_candidates.length > 0 &&
+    selectedCustomer === null;
 
   return (
     <section
@@ -44,13 +70,17 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         </span>
       </div>
 
-      {extraction.customer_name && (
-        <p className="text-2xl font-extrabold text-slate-950">
-          {extraction.customer_name}
+      {displayName && (
+        <p className="text-2xl font-extrabold text-slate-950">{displayName}</p>
+      )}
+
+      {draft.balance_query_result && (
+        <p className="mt-1 text-4xl font-black text-slate-950">
+          {draft.balance_query_result.formatted_balance}
         </p>
       )}
 
-      {formatted_amount && (
+      {formatted_amount && !draft.balance_query_result && (
         <p
           className={`mt-1 text-4xl font-black ${
             isCredit ? "text-red-700" : "text-emerald-700"
@@ -62,26 +92,84 @@ export const DraftCard: React.FC<DraftCardProps> = ({
 
       <p className="mt-1 text-lg font-bold text-slate-800">{typeLabel}</p>
 
+      {draft.target_transaction && (
+        <div className="mt-3 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
+          <span>{strings.replacingEntryLabel} </span>
+          <span>
+            {draft.target_transaction.customer_name
+              ? `${draft.target_transaction.customer_name} • `
+              : ""}
+            {draft.target_transaction.formatted_amount}
+          </span>
+        </div>
+      )}
+
       <p className="mt-3 rounded-xl bg-amber-100 px-4 py-3 text-lg font-semibold text-slate-950">
         {readback_text}
       </p>
 
-      {draft.requires_confirmation && (
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="min-h-[56px] rounded-xl bg-emerald-700 px-4 py-3 text-xl font-extrabold text-white shadow hover:bg-emerald-800 active:scale-95"
-          >
-            {strings.sahiHai}
-          </button>
+      {needsSelection && (
+        <div className="mt-4 flex flex-col gap-2">
+          <p className="text-sm font-bold text-slate-700">
+            {strings.chooseCustomerTitle}
+          </p>
+          {draft.customer_candidates.map((cand) => (
+            <button
+              key={cand.id}
+              type="button"
+              onClick={() => onSelectCandidate(cand)}
+              className="flex min-h-[54px] items-center justify-between rounded-xl border-2 border-slate-900 bg-amber-50 px-4 py-3 text-left text-lg font-extrabold text-slate-950 hover:bg-amber-200 active:scale-95"
+            >
+              <span>{cand.name}</span>
+              <span className="text-slate-800">{cand.formatted_balance}</span>
+            </button>
+          ))}
           <button
             type="button"
             onClick={onReject}
-            className="min-h-[56px] rounded-xl border-2 border-red-700 bg-red-50 px-4 py-3 text-xl font-extrabold text-red-800 hover:bg-red-100 active:scale-95"
+            className="mt-1 min-h-[48px] rounded-xl border-2 border-red-700 bg-red-50 px-4 py-2 text-lg font-extrabold text-red-800 hover:bg-red-100"
           >
             {strings.galatHai}
           </button>
+        </div>
+      )}
+
+      {!needsSelection && (draft.requires_confirmation || selectedCustomer !== null) && (
+        <div className="mt-4 flex flex-col gap-3">
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={onStartVoiceConfirm}
+            className={`min-h-[44px] w-full rounded-xl border px-4 py-2 text-base font-bold ${
+              isVoiceConfirmListening
+                ? "animate-pulse border-red-700 bg-red-100 text-red-900"
+                : "border-slate-400 bg-slate-100 text-slate-900 hover:bg-slate-200"
+            }`}
+          >
+            🎙️{" "}
+            {isVoiceConfirmListening
+              ? strings.voiceConfirmListening
+              : strings.voiceConfirmPrompt}
+          </button>
+
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={onConfirm}
+              className="min-h-[56px] rounded-xl bg-emerald-700 px-4 py-3 text-xl font-extrabold text-white shadow hover:bg-emerald-800 active:scale-95 disabled:opacity-60"
+            >
+              {isSaving ? strings.saving : strings.sahiHai}
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={onReject}
+              className="min-h-[56px] rounded-xl border-2 border-red-700 bg-red-50 px-4 py-3 text-xl font-extrabold text-red-800 hover:bg-red-100 active:scale-95 disabled:opacity-60"
+            >
+              {strings.galatHai}
+            </button>
+          </div>
         </div>
       )}
     </section>

@@ -60,7 +60,9 @@ export const App: React.FC = () => {
 
       <main className="mx-auto max-w-md px-4 py-5">
         {activeTab === "talk" && <Talk language={language} strings={strings} />}
-        {activeTab === "customers" && <Customers strings={strings} />}
+        {activeTab === "customers" && (
+          <Customers language={language} strings={strings} />
+        )}
         {activeTab === "summary" && <Summary strings={strings} />}
       </main>
 

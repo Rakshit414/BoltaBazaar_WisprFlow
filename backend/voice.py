@@ -39,13 +39,31 @@ _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _MARATHI_HINTS = ("aahe", "ahe", "dile", "ghetle", "didshe", "adichshe", "kaka", "tai", "आहे", "दिले", "घेतले", "दीडशे", "अडीचशे")
 _ENGLISH_HINTS = ("credit", "paid", "payment", "balance", "owe", "owes", "undo", "summary", "gave", "took")
 
-_UNDO_RE = re.compile(r"\b(undo|hata\s*do|delete|cancel\s*last|pichla.*hata|मागील.*काढा)\b", re.IGNORECASE)
-_CORRECTION_ONLY_RE = re.compile(r"^\s*(?:arey\s+)?(?:\d+|[\w\s]+)?\s*(?:nahi|नहीं)\s*,?\s*", re.IGNORECASE)
-_BALANCE_RE = re.compile(r"\b(baaki|baki|balance|hisab|hisaab|kitna\s+hai|kiti\s+baki|बाकी|किती)\b", re.IGNORECASE)
-_SUMMARY_RE = re.compile(r"\b(summary|aaj\s+ka\s+hisab|daily\s+report|आजचा\s+हिशोब)\b", re.IGNORECASE)
-_PAYMENT_RE = re.compile(r"\b(diye|diya\s+hai|mila|mile|jama|paid|received|clear\s+kiya|dile|वापस|दिले|जमा|दिए)\b", re.IGNORECASE)
-_CREDIT_RE = re.compile(r"\b(udhaar|udhar|baaki|khata|credit|likho|likh\s+do|liye|liya|samaan|उधार|लिखो|घेतले)\b", re.IGNORECASE)
-_CASH_SALE_RE = re.compile(r"\b(cash\s+sale|nakad|nagad|नकद)\b", re.IGNORECASE)
+_UNDO_RE = re.compile(
+    r"\b(undo|hata\s*do|hatado|cancel\s*last|pichla.*(?:hata|cancel|mitao|radd)|मागील.*काढा)\b",
+    re.IGNORECASE,
+)
+_CORRECTION_ONLY_RE = re.compile(
+    r"^\s*(?:arey\s+)?(?:\d+|[\w\s]+)?\s*(?:nahi|नहीं|ki\s+jagah|badal\s+kar)\b",
+    re.IGNORECASE,
+)
+_BALANCE_RE = re.compile(
+    r"\b(baaki|baki|balance|hisab|hisaab|kitna\s+hai|kitna\s+baaki|kiti\s+baki|बाकी|किती)\b",
+    re.IGNORECASE,
+)
+_SUMMARY_RE = re.compile(
+    r"\b(summary|aaj\s+ka\s+hisab|daily\s+report|आजचा\s+हिशोब)\b",
+    re.IGNORECASE,
+)
+_PAYMENT_RE = re.compile(
+    r"\b(diye|diya\s+hai|mila|mile|jama|paid|received|clear\s+kiya|dile|वापस|दिले|जमा|दिए)\b",
+    re.IGNORECASE,
+)
+_CREDIT_RE = re.compile(
+    r"\b(udhaar|udhar|khata|credit|likho|likh\s+do|liye|liya|samaan|उधार|लिखो|घेतले)\b",
+    re.IGNORECASE,
+)
+_CASH_SALE_RE = re.compile(r"\b(cash\s+sale|nakad|nagad|नकद|रोख)\b", re.IGNORECASE)
 
 _CUSTOMER_LEAD_RE = re.compile(
     r"^\s*([A-Za-z\u0900-\u097F]+(?:\s+[A-Za-z\u0900-\u097F]+){0,2}?)\s+(?:ko|ne|ka|ki|ke|ने|को|का|ची|चा)\b",
@@ -313,13 +331,48 @@ def build_readback_text(extraction: LLMExtractionResult, amount_paise: Optional[
             return f"{name}, {amount_label} jama. Barobar aahe ka?"
         return f"{name}, {amount_label} jama. Sahi hai?"
 
+    if extraction.intent == "CASH_SALE" and amount_paise is not None:
+        if extraction.language_detected == "en":
+            return f"Cash sale of {amount_label}. Is this right?"
+        if extraction.language_detected == "mr":
+            return f"{amount_label} rokh vikri. Barobar aahe ka?"
+        return f"{amount_label} nakad bikri. Sahi hai?"
+
     if extraction.intent == "UNDO":
+        if extraction.language_detected == "en":
+            return "Remove the last transaction. Is this right?"
+        if extraction.language_detected == "mr":
+            return "Magil nond radda karaychi aahe. Barobar aahe ka?"
         return "Pichla transaction hatana hai. Sahi hai?"
 
     if extraction.intent == "CORRECTION" and amount_paise is not None:
+        if extraction.language_detected == "en":
+            return f"Update last entry to {amount_label}. Is this right?"
+        if extraction.language_detected == "mr":
+            return f"Magil nond badlun {amount_label} karaychi. Barobar aahe ka?"
         return f"Naya amount {amount_label} karna hai. Sahi hai?"
 
     if extraction.intent == "BALANCE_QUERY" and name:
         return f"{name} ka hisaab dekh rahe hain."
 
     return _clarification_prompt(extraction.language_detected, "repeat")
+
+
+def build_disambiguation_readback(spoken_name: str, candidate_names: list[str], lang: str) -> str:
+    joined = " ya ".join(candidate_names[:3])
+    if lang == "en":
+        return f"Which {spoken_name}? {joined}?"
+    if lang == "mr":
+        return f"Konte {spoken_name}? {joined}?"
+    return f"Kaunse {spoken_name}? {joined}?"
+
+
+def build_balance_readback(customer_name: str, balance_paise: int, lang: str) -> str:
+    formatted = format_inr_from_paise(balance_paise)
+    if lang == "en":
+        return f"{customer_name}'s outstanding balance is {formatted}."
+    if lang == "mr":
+        return f"{customer_name} yanchi baki {formatted} aahe."
+    if balance_paise == 0:
+        return f"{customer_name} ka koi baaki nahi hai."
+    return f"{customer_name} ka {formatted} baaki hai."

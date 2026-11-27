@@ -51,8 +51,16 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     target_transaction_id UUID REFERENCES transactions(id),
     replacement_transaction_id UUID REFERENCES transactions(id),
     raw_transcript TEXT,
+    idempotency_key UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE audit_logs
+    ADD COLUMN IF NOT EXISTS idempotency_key UUID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_logs_idempotency_key
+    ON audit_logs (idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
     ON audit_logs (created_at DESC);

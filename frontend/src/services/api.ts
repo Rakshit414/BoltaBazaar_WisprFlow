@@ -13,22 +13,95 @@ export interface LLMExtraction {
   clarification_question: string | null;
 }
 
+export interface CustomerCandidate {
+  id: string;
+  name: string;
+  balance_paise: number;
+  formatted_balance: string;
+}
+
+export interface TargetTransactionPreview {
+  id: string;
+  customer_id: string | null;
+  customer_name: string | null;
+  type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE";
+  amount_paise: number;
+  formatted_amount: string;
+  created_at: string;
+}
+
 export interface VoiceDraftResponse {
+  draft_id: string;
   parser_mode: "gemini" | "groq" | "local_fallback";
   extraction: LLMExtraction;
   amount_paise: number | null;
   formatted_amount: string | null;
   normalized_customer_name: string | null;
   requires_confirmation: boolean;
+  disambiguation_required: boolean;
+  customer_candidates: CustomerCandidate[];
+  matched_customer: CustomerCandidate | null;
+  target_transaction: TargetTransactionPreview | null;
+  balance_query_result: CustomerCandidate | null;
   readback_text: string;
   db_mutated: false;
 }
 
-export interface HealthResponse {
-  status: string;
-  database: string;
-  database_connected: boolean;
-  parser_mode: string;
+export interface ConfirmTransactionPayload {
+  intent: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE" | "CORRECTION" | "UNDO";
+  raw_transcript: string;
+  customer_name?: string | null;
+  selected_customer_id?: string | null;
+  amount?: number | null;
+  target_transaction_id?: string | null;
+  idempotency_key?: string;
+  language: AppLanguage;
+}
+
+export interface ConfirmTransactionResponse {
+  status: "saved" | "duplicate_ignored";
+  action: "CREATE" | "CORRECT" | "UNDO";
+  transaction_id: string | null;
+  voided_transaction_id: string | null;
+  customer_id: string | null;
+  customer_name: string | null;
+  customer_created: boolean;
+  transaction_type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE" | null;
+  amount_paise: number;
+  formatted_amount: string;
+  balance_paise: number | null;
+  formatted_balance: string | null;
+  spoken_confirmation: string;
+}
+
+export interface CustomerSummary {
+  id: string;
+  name: string;
+  balance_paise: number;
+  formatted_balance: string;
+  transaction_count: number;
+  last_transaction_type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE" | null;
+  last_transaction_amount_paise: number | null;
+  last_transaction_formatted_amount: string | null;
+  last_transaction_at: string | null;
+}
+
+export interface CustomerHistoryItem {
+  id: string;
+  type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE";
+  amount_paise: number;
+  formatted_amount: string;
+  raw_transcript: string;
+  created_at: string;
+  voided_at: string | null;
+  supersedes_id: string | null;
+  superseded_by_id: string | null;
+  status: "active" | "voided" | "corrected";
+}
+
+export interface CustomerHistoryResponse {
+  customer: CustomerSummary;
+  transactions: CustomerHistoryItem[];
 }
 
 export interface SettingsResponse {
@@ -36,18 +109,33 @@ export interface SettingsResponse {
   onboarding_completed: boolean;
 }
 
-export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch(`${API_BASE}/api/health`);
-  if (!res.ok) {
-    throw new Error("Health check failed");
+export class ApiRequestError extends Error {
+  status: number;
+  code?: string;
+  candidates?: CustomerCandidate[];
+
+  constructor(message: string, status: number, code?: string, candidates?: CustomerCandidate[]) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.candidates = candidates;
   }
-  return res.json();
+}
+
+async function parseErrorResponse(res: Response, fallbackMsg: string): Promise<ApiRequestError> {
+  try {
+    const body = await res.json();
+    const message = body?.error?.message || fallbackMsg;
+    return new ApiRequestError(message, res.status, body?.error?.code, body?.candidates);
+  } catch {
+    return new ApiRequestError(fallbackMsg, res.status);
+  }
 }
 
 export async function fetchSettings(): Promise<SettingsResponse> {
   const res = await fetch(`${API_BASE}/api/settings`);
   if (!res.ok) {
-    throw new Error("Failed to load settings");
+    throw await parseErrorResponse(res, "Failed to load settings");
   }
   return res.json();
 }
@@ -59,7 +147,7 @@ export async function updateSettings(language: AppLanguage): Promise<SettingsRes
     body: JSON.stringify({ language }),
   });
   if (!res.ok) {
-    throw new Error("Failed to update settings");
+    throw await parseErrorResponse(res, "Failed to update settings");
   }
   return res.json();
 }
@@ -74,7 +162,38 @@ export async function parseVoiceTranscript(
     body: JSON.stringify({ transcript, language_hint: languageHint }),
   });
   if (!res.ok) {
-    throw new Error("Parse request failed");
+    throw await parseErrorResponse(res, "Parse request failed");
+  }
+  return res.json();
+}
+
+export async function confirmTransaction(
+  payload: ConfirmTransactionPayload
+): Promise<ConfirmTransactionResponse> {
+  const res = await fetch(`${API_BASE}/api/transactions/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Could not save transaction");
+  }
+  return res.json();
+}
+
+export async function fetchCustomers(query?: string): Promise<CustomerSummary[]> {
+  const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+  const res = await fetch(`${API_BASE}/api/customers${qs}`);
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Could not load customers");
+  }
+  return res.json();
+}
+
+export async function fetchCustomerHistory(customerId: string): Promise<CustomerHistoryResponse> {
+  const res = await fetch(`${API_BASE}/api/customers/${encodeURIComponent(customerId)}/history`);
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Could not load customer history");
   }
   return res.json();
 }

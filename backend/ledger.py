@@ -1,12 +1,46 @@
-"""Integer-paise ledger arithmetic and append-only balance rules."""
+"""Integer-paise ledger arithmetic and atomic append-only PostgreSQL operations."""
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Optional
+from uuid import UUID
+
+from customers import (
+    create_customer_record,
+    get_customer_by_id,
+    list_customers_with_balances,
+    resolve_customer_match,
+)
+from schemas import (
+    AppLanguage,
+    ConfirmTransactionRequest,
+    ConfirmTransactionResponse,
+    CustomerHistoryItem,
+    CustomerHistoryResponse,
+    CustomerSummary,
+    TargetTransactionPreview,
+)
+from utils import (
+    format_inr_from_paise,
+    normalize_amount_paise,
+    rupees_to_paise,
+)
 
 CREDIT_GIVEN = "CREDIT_GIVEN"
 PAYMENT_RECEIVED = "PAYMENT_RECEIVED"
 CASH_SALE = "CASH_SALE"
+
+
+class AmbiguousCustomerError(Exception):
+    def __init__(self, candidates: list[dict[str, Any]]):
+        super().__init__("Ambiguous customer match")
+        self.candidates = candidates
+
+
+class LedgerBusinessError(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 def calculate_balance_paise(transactions: Iterable[Mapping[str, Any]]) -> int:
@@ -51,3 +85,482 @@ def preview_balance_after_paise(
     if tx_type == CASH_SALE:
         return current_balance_paise
     raise ValueError(f"Unsupported transaction type: {tx_type!r}")
+
+
+def get_customer_balance_paise(conn: Any, customer_id: UUID | str) -> int:
+    """Calculate a customer's current balance strictly from active ledger entries."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT type, amount_paise, voided_at
+            FROM transactions
+            WHERE customer_id = %(customer_id)s AND voided_at IS NULL;
+            """,
+            {"customer_id": str(customer_id)},
+        )
+        rows = cur.fetchall()
+    return calculate_balance_paise(rows)
+
+
+def get_last_active_transaction(
+    conn: Any,
+    customer_id: Optional[UUID | str] = None,
+) -> Optional[TargetTransactionPreview]:
+    """Return the latest non-voided transaction (optionally scoped to a customer)."""
+    with conn.cursor() as cur:
+        if customer_id is not None:
+            cur.execute(
+                """
+                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise, t.created_at
+                FROM transactions t
+                LEFT JOIN customers c ON c.id = t.customer_id
+                WHERE t.voided_at IS NULL AND t.customer_id = %(customer_id)s
+                ORDER BY t.created_at DESC
+                LIMIT 1;
+                """,
+                {"customer_id": str(customer_id)},
+            )
+        else:
+            cur.execute(
+                """
+                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise, t.created_at
+                FROM transactions t
+                LEFT JOIN customers c ON c.id = t.customer_id
+                WHERE t.voided_at IS NULL
+                ORDER BY t.created_at DESC
+                LIMIT 1;
+                """
+            )
+        row = cur.fetchone()
+
+    if not row:
+        return None
+    amt = int(row["amount_paise"])
+    return TargetTransactionPreview(
+        id=str(row["id"]),
+        customer_id=str(row["customer_id"]) if row.get("customer_id") else None,
+        customer_name=row.get("customer_name"),
+        type=row["type"],
+        amount_paise=amt,
+        formatted_amount=format_inr_from_paise(amt),
+        created_at=row["created_at"].isoformat(),
+    )
+
+
+def get_customer_history(conn: Any, customer_id: UUID) -> Optional[CustomerHistoryResponse]:
+    """Fetch customer summary and full append-only history (active, corrected, voided)."""
+    summary_dict = get_customer_by_id(conn, customer_id)
+    if not summary_dict:
+        return None
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                t.id,
+                t.type,
+                t.amount_paise,
+                t.raw_transcript,
+                t.created_at,
+                t.voided_at,
+                t.supersedes_id,
+                rep.id AS superseded_by_id
+            FROM transactions t
+            LEFT JOIN transactions rep ON rep.supersedes_id = t.id
+            WHERE t.customer_id = %(customer_id)s
+            ORDER BY t.created_at DESC;
+            """,
+            {"customer_id": str(customer_id)},
+        )
+        rows = cur.fetchall()
+
+    items: list[CustomerHistoryItem] = []
+    for row in rows:
+        amt = int(row["amount_paise"])
+        if row.get("voided_at") is not None:
+            status = "corrected" if row.get("superseded_by_id") else "voided"
+        else:
+            status = "active"
+        items.append(
+            CustomerHistoryItem(
+                id=str(row["id"]),
+                type=row["type"],
+                amount_paise=amt,
+                formatted_amount=format_inr_from_paise(amt),
+                raw_transcript=row["raw_transcript"],
+                created_at=row["created_at"].isoformat(),
+                voided_at=row["voided_at"].isoformat() if row.get("voided_at") else None,
+                supersedes_id=str(row["supersedes_id"]) if row.get("supersedes_id") else None,
+                superseded_by_id=str(row["superseded_by_id"]) if row.get("superseded_by_id") else None,
+                status=status,
+            )
+        )
+
+    customer_summary = CustomerSummary(
+        id=summary_dict["id"],
+        name=summary_dict["name"],
+        balance_paise=summary_dict["balance_paise"],
+        formatted_balance=summary_dict["formatted_balance"],
+        transaction_count=summary_dict["transaction_count"],
+        last_transaction_type=summary_dict.get("last_transaction_type"),
+        last_transaction_amount_paise=summary_dict.get("last_transaction_amount_paise"),
+        last_transaction_formatted_amount=summary_dict.get("last_transaction_formatted_amount"),
+        last_transaction_at=summary_dict.get("last_transaction_at"),
+    )
+    return CustomerHistoryResponse(customer=customer_summary, transactions=items)
+
+
+def _resolve_server_amount_paise(req: ConfirmTransactionRequest) -> int:
+    """Recompute exact integer paise on backend; never trust client-calculated totals."""
+    from_transcript = normalize_amount_paise(req.raw_transcript)
+    if from_transcript is not None and from_transcript > 0:
+        return from_transcript
+    if req.amount is not None and req.amount > 0:
+        paise_val = rupees_to_paise(req.amount)
+        if paise_val > 0:
+            return paise_val
+    raise LedgerBusinessError("missing_amount")
+
+
+def _build_spoken_confirmation(
+    lang: AppLanguage,
+    action: str,
+    customer_name: Optional[str],
+    formatted_amount: str,
+    formatted_balance: Optional[str],
+    tx_type: Optional[str],
+) -> str:
+    if action == "UNDO":
+        if lang == "en":
+            return (
+                f"Last transaction of {formatted_amount} removed. "
+                + (f"{customer_name}'s balance is now {formatted_balance}." if customer_name and formatted_balance else "")
+            ).strip()
+        if lang == "mr":
+            return (
+                f"Magil {formatted_amount} chi nond radda keli. "
+                + (f"{customer_name} yanchi baki aata {formatted_balance} aahe." if customer_name and formatted_balance else "")
+            ).strip()
+        return (
+            f"Pichla {formatted_amount} ka transaction hata diya. "
+            + (f"{customer_name} ka naya baaki {formatted_balance} hai." if customer_name and formatted_balance else "")
+        ).strip()
+
+    if action == "CORRECT":
+        if lang == "en":
+            return f"Updated to {formatted_amount}. {customer_name or 'Customer'}'s balance is now {formatted_balance}."
+        if lang == "mr":
+            return f"Nond badlun {formatted_amount} keli. {customer_name or 'Grahak'} chi baki aata {formatted_balance} aahe."
+        return f"Badal kar {formatted_amount} kar diya. {customer_name or ''} ka naya baaki {formatted_balance} hai.".strip()
+
+    if tx_type == CASH_SALE:
+        if lang == "en":
+            return f"Saved cash sale of {formatted_amount}."
+        if lang == "mr":
+            return f"{formatted_amount} rokh vikri nondvali."
+        return f"{formatted_amount} ki nakad bikri save ho gayi."
+
+    if lang == "en":
+        return f"Saved {formatted_amount}. {customer_name}'s updated balance is {formatted_balance}."
+    if lang == "mr":
+        return f"{formatted_amount} nondavle. {customer_name} yanchi navin baki {formatted_balance} aahe."
+    return f"Save ho gaya. {customer_name} ka naya baaki {formatted_balance} hai."
+
+
+def _build_duplicate_response(conn: Any, audit_row: Mapping[str, Any], lang: AppLanguage) -> ConfirmTransactionResponse:
+    tx_id = audit_row.get("replacement_transaction_id") or audit_row.get("target_transaction_id")
+    tx_row = None
+    if tx_id:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise
+                FROM transactions t
+                LEFT JOIN customers c ON c.id = t.customer_id
+                WHERE t.id = %(tx_id)s;
+                """,
+                {"tx_id": str(tx_id)},
+            )
+            tx_row = cur.fetchone()
+
+    amt = int(tx_row["amount_paise"]) if tx_row else 0
+    formatted_amt = format_inr_from_paise(amt) if amt else "₹0"
+    cust_id = str(tx_row["customer_id"]) if tx_row and tx_row.get("customer_id") else None
+    cust_name = tx_row.get("customer_name") if tx_row else None
+    bal = get_customer_balance_paise(conn, cust_id) if cust_id else None
+    formatted_bal = format_inr_from_paise(bal) if bal is not None else None
+    action = audit_row["action"]
+
+    return ConfirmTransactionResponse(
+        status="duplicate_ignored",
+        action=action,
+        transaction_id=str(audit_row["replacement_transaction_id"]) if audit_row.get("replacement_transaction_id") else None,
+        voided_transaction_id=str(audit_row["target_transaction_id"]) if audit_row.get("target_transaction_id") else None,
+        customer_id=cust_id,
+        customer_name=cust_name,
+        customer_created=False,
+        transaction_type=tx_row["type"] if tx_row else None,
+        amount_paise=amt,
+        formatted_amount=formatted_amt,
+        balance_paise=bal,
+        formatted_balance=formatted_bal,
+        spoken_confirmation=_build_spoken_confirmation(
+            lang, action, cust_name, formatted_amt, formatted_bal, tx_row["type"] if tx_row else None
+        ),
+    )
+
+
+def confirm_transaction(conn: Any, req: ConfirmTransactionRequest) -> ConfirmTransactionResponse:
+    """Validate and atomically persist a confirmed transaction, correction, or undo."""
+    with conn.transaction():
+        # 1. Duplicate confirmation protection
+        if req.idempotency_key is not None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT action, target_transaction_id, replacement_transaction_id
+                    FROM audit_logs
+                    WHERE idempotency_key = %(key)s
+                    LIMIT 1;
+                    """,
+                    {"key": str(req.idempotency_key)},
+                )
+                existing_audit = cur.fetchone()
+            if existing_audit:
+                return _build_duplicate_response(conn, existing_audit, req.language)
+
+        # 2. UNDO flow (append-only void + audit)
+        if req.intent == "UNDO":
+            target = _lock_target_transaction(conn, req.target_transaction_id, req.selected_customer_id)
+            target_id = str(target["id"])
+            cust_id = str(target["customer_id"]) if target.get("customer_id") else None
+            cust_name = target.get("customer_name")
+            amt_paise = int(target["amount_paise"])
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE transactions SET voided_at = NOW() WHERE id = %(id)s AND voided_at IS NULL;",
+                    {"id": target_id},
+                )
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs (action, target_transaction_id, raw_transcript, idempotency_key)
+                    VALUES ('UNDO', %(target_id)s, %(raw_transcript)s, %(idempotency_key)s);
+                    """,
+                    {
+                        "target_id": target_id,
+                        "raw_transcript": req.raw_transcript,
+                        "idempotency_key": str(req.idempotency_key) if req.idempotency_key else None,
+                    },
+                )
+
+            bal = get_customer_balance_paise(conn, cust_id) if cust_id else None
+            formatted_amt = format_inr_from_paise(amt_paise)
+            formatted_bal = format_inr_from_paise(bal) if bal is not None else None
+            return ConfirmTransactionResponse(
+                status="saved",
+                action="UNDO",
+                voided_transaction_id=target_id,
+                customer_id=cust_id,
+                customer_name=cust_name,
+                transaction_type=target["type"],
+                amount_paise=amt_paise,
+                formatted_amount=formatted_amt,
+                balance_paise=bal,
+                formatted_balance=formatted_bal,
+                spoken_confirmation=_build_spoken_confirmation(
+                    req.language, "UNDO", cust_name, formatted_amt, formatted_bal, target["type"]
+                ),
+            )
+
+        # 3. CORRECTION flow (append-only void + replacement with supersedes_id + audit)
+        if req.intent == "CORRECTION":
+            new_amount_paise = _resolve_server_amount_paise(req)
+            target = _lock_target_transaction(conn, req.target_transaction_id, req.selected_customer_id)
+            target_id = str(target["id"])
+            cust_id = str(target["customer_id"]) if target.get("customer_id") else None
+            cust_name = target.get("customer_name")
+            tx_type = target["type"]
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE transactions SET voided_at = NOW() WHERE id = %(id)s AND voided_at IS NULL;",
+                    {"id": target_id},
+                )
+                cur.execute(
+                    """
+                    INSERT INTO transactions (customer_id, type, amount_paise, raw_transcript, supersedes_id)
+                    VALUES (%(customer_id)s, %(type)s, %(amount_paise)s, %(raw_transcript)s, %(supersedes_id)s)
+                    RETURNING id;
+                    """,
+                    {
+                        "customer_id": cust_id,
+                        "type": tx_type,
+                        "amount_paise": new_amount_paise,
+                        "raw_transcript": req.raw_transcript,
+                        "supersedes_id": target_id,
+                    },
+                )
+                new_id = str(cur.fetchone()["id"])
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs (
+                        action, target_transaction_id, replacement_transaction_id, raw_transcript, idempotency_key
+                    )
+                    VALUES ('CORRECT', %(target_id)s, %(new_id)s, %(raw_transcript)s, %(idempotency_key)s);
+                    """,
+                    {
+                        "target_id": target_id,
+                        "new_id": new_id,
+                        "raw_transcript": req.raw_transcript,
+                        "idempotency_key": str(req.idempotency_key) if req.idempotency_key else None,
+                    },
+                )
+
+            bal = get_customer_balance_paise(conn, cust_id) if cust_id else None
+            formatted_amt = format_inr_from_paise(new_amount_paise)
+            formatted_bal = format_inr_from_paise(bal) if bal is not None else None
+            return ConfirmTransactionResponse(
+                status="saved",
+                action="CORRECT",
+                transaction_id=new_id,
+                voided_transaction_id=target_id,
+                customer_id=cust_id,
+                customer_name=cust_name,
+                transaction_type=tx_type,
+                amount_paise=new_amount_paise,
+                formatted_amount=formatted_amt,
+                balance_paise=bal,
+                formatted_balance=formatted_bal,
+                spoken_confirmation=_build_spoken_confirmation(
+                    req.language, "CORRECT", cust_name, formatted_amt, formatted_bal, tx_type
+                ),
+            )
+
+        # 4. CREATE flow (CREDIT_GIVEN, PAYMENT_RECEIVED, CASH_SALE)
+        amount_paise = _resolve_server_amount_paise(req)
+        tx_type = req.intent
+
+        cust_id: Optional[str] = None
+        cust_name: Optional[str] = None
+        customer_created = False
+
+        if req.selected_customer_id is not None:
+            existing = get_customer_by_id(conn, req.selected_customer_id)
+            if not existing:
+                raise LedgerBusinessError("customer_not_found")
+            cust_id = existing["id"]
+            cust_name = existing["name"]
+        elif req.customer_name:
+            all_customers = list_customers_with_balances(conn)
+            status_match, candidates = resolve_customer_match(req.customer_name, all_customers)
+            if status_match == "ambiguous":
+                raise AmbiguousCustomerError(candidates)
+            if status_match == "matched":
+                cust_id = candidates[0]["id"]
+                cust_name = candidates[0]["name"]
+            else:
+                created = create_customer_record(conn, req.customer_name, req.raw_transcript)
+                cust_id = created["id"]
+                cust_name = created["name"]
+                customer_created = True
+        elif tx_type != CASH_SALE:
+            raise LedgerBusinessError("missing_customer")
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO transactions (customer_id, type, amount_paise, raw_transcript)
+                VALUES (%(customer_id)s, %(type)s, %(amount_paise)s, %(raw_transcript)s)
+                RETURNING id;
+                """,
+                {
+                    "customer_id": cust_id,
+                    "type": tx_type,
+                    "amount_paise": amount_paise,
+                    "raw_transcript": req.raw_transcript,
+                },
+            )
+            tx_id = str(cur.fetchone()["id"])
+            cur.execute(
+                """
+                INSERT INTO audit_logs (action, replacement_transaction_id, raw_transcript, idempotency_key)
+                VALUES ('CREATE', %(tx_id)s, %(raw_transcript)s, %(idempotency_key)s);
+                """,
+                {
+                    "tx_id": tx_id,
+                    "raw_transcript": req.raw_transcript,
+                    "idempotency_key": str(req.idempotency_key) if req.idempotency_key else None,
+                },
+            )
+
+        bal = get_customer_balance_paise(conn, cust_id) if cust_id else None
+        formatted_amt = format_inr_from_paise(amount_paise)
+        formatted_bal = format_inr_from_paise(bal) if bal is not None else None
+        return ConfirmTransactionResponse(
+            status="saved",
+            action="CREATE",
+            transaction_id=tx_id,
+            customer_id=cust_id,
+            customer_name=cust_name,
+            customer_created=customer_created,
+            transaction_type=tx_type,
+            amount_paise=amount_paise,
+            formatted_amount=formatted_amt,
+            balance_paise=bal,
+            formatted_balance=formatted_bal,
+            spoken_confirmation=_build_spoken_confirmation(
+                req.language, "CREATE", cust_name, formatted_amt, formatted_bal, tx_type
+            ),
+        )
+
+
+def _lock_target_transaction(
+    conn: Any,
+    target_transaction_id: Optional[UUID],
+    customer_id: Optional[UUID],
+) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        if target_transaction_id is not None:
+            cur.execute(
+                """
+                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise, t.voided_at
+                FROM transactions t
+                LEFT JOIN customers c ON c.id = t.customer_id
+                WHERE t.id = %(id)s
+                FOR UPDATE OF t;
+                """,
+                {"id": str(target_transaction_id)},
+            )
+        elif customer_id is not None:
+            cur.execute(
+                """
+                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise, t.voided_at
+                FROM transactions t
+                LEFT JOIN customers c ON c.id = t.customer_id
+                WHERE t.voided_at IS NULL AND t.customer_id = %(customer_id)s
+                ORDER BY t.created_at DESC
+                LIMIT 1
+                FOR UPDATE OF t;
+                """,
+                {"customer_id": str(customer_id)},
+            )
+        else:
+            cur.execute(
+                """
+                SELECT t.id, t.customer_id, c.name AS customer_name, t.type, t.amount_paise, t.voided_at
+                FROM transactions t
+                LEFT JOIN customers c ON c.id = t.customer_id
+                WHERE t.voided_at IS NULL
+                ORDER BY t.created_at DESC
+                LIMIT 1
+                FOR UPDATE OF t;
+                """
+            )
+        row = cur.fetchone()
+
+    if not row:
+        raise LedgerBusinessError("no_active_transaction")
+    if row.get("voided_at") is not None:
+        raise LedgerBusinessError("already_voided")
+    return dict(row)

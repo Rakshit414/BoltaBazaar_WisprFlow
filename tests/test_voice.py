@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from main import app
-from schemas import LLMExtractionResult
+from schemas import ConfirmTransactionRequest, LLMExtractionResult
 from voice import parse_with_local_fallback
 
 
@@ -53,6 +53,24 @@ def test_strict_schema_rejects_unexpected_and_invalid_fields():
         )
 
 
+def test_confirm_schema_rejects_client_calculated_balance_or_paise():
+    with pytest.raises(ValidationError):
+        ConfirmTransactionRequest(
+            intent="CREDIT_GIVEN",
+            raw_transcript="Sharma ji ne 500 udhaar liye.",
+            customer_name="Sharma ji",
+            amount_paise=99900,
+        )
+
+    with pytest.raises(ValidationError):
+        ConfirmTransactionRequest(
+            intent="CREDIT_GIVEN",
+            raw_transcript="Sharma ji ne 500 udhaar liye.",
+            customer_name="Sharma ji",
+            balance_paise=100,
+        )
+
+
 def test_local_fallback_parses_core_phrases_and_flags_unclear():
     credit = parse_with_local_fallback("Sharma ji ne 500 udhaar liye.")
     assert credit.intent == "CREDIT_GIVEN"
@@ -66,10 +84,24 @@ def test_local_fallback_parses_core_phrases_and_flags_unclear():
     assert payment.amount == 300.0
     assert payment.needs_clarification is False
 
+    cash_sale = parse_with_local_fallback("500 rupaye cash sale")
+    assert cash_sale.intent == "CASH_SALE"
+    assert cash_sale.amount == 500.0
+    assert cash_sale.needs_clarification is False
+
     balance = parse_with_local_fallback("Sharma ji ka kitna baaki hai?")
     assert balance.intent == "BALANCE_QUERY"
     assert balance.customer_name == "Sharma ji"
     assert balance.needs_clarification is False
+
+    correction = parse_with_local_fallback("500 nahi, 50 rupaye the.")
+    assert correction.intent == "CORRECTION"
+    assert correction.amount == 50.0
+    assert correction.needs_clarification is False
+
+    undo = parse_with_local_fallback("Ruko, pichla transaction hata do.")
+    assert undo.intent == "UNDO"
+    assert undo.needs_clarification is False
 
     unclear = parse_with_local_fallback("hello something random")
     assert unclear.intent == "UNKNOWN"
@@ -105,3 +137,20 @@ def test_api_health_settings_and_readonly_parse_without_env(monkeypatch):
     assert body["normalized_customer_name"] == "verma"
     assert body["requires_confirmation"] is True
     assert body["db_mutated"] is False
+
+
+def test_confirm_returns_localized_503_when_db_unavailable(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    client = TestClient(app)
+    res = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CREDIT_GIVEN",
+            "raw_transcript": "Sharma ji ne 500 udhaar liye.",
+            "customer_name": "Sharma ji",
+            "amount": 500,
+            "language": "hi",
+        },
+    )
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "db_unavailable"

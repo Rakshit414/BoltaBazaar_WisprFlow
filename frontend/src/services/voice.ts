@@ -115,8 +115,13 @@ export function startBrowserSpeechRecognition(opts: {
   };
 }
 
-export function speakText(text: string, lang: "hi" | "mr" | "en" | "mixed"): void {
+export function speakText(
+  text: string,
+  lang: "hi" | "mr" | "en" | "mixed",
+  onEnd?: () => void
+): void {
   if (typeof window === "undefined" || !("speechSynthesis" in window) || !text.trim()) {
+    onEnd?.();
     return;
   }
   try {
@@ -125,15 +130,81 @@ export function speakText(text: string, lang: "hi" | "mr" | "en" | "mixed"): voi
     const targetLang = lang === "mixed" ? "hi-IN" : speechLangTag(lang);
     utterance.lang = targetLang;
     const voices = window.speechSynthesis.getVoices();
-    const matched = voices.find((v) => v.lang.toLowerCase().startsWith(targetLang.slice(0, 2).toLowerCase()));
+    const matched = voices.find((v) =>
+      v.lang.toLowerCase().startsWith(targetLang.slice(0, 2).toLowerCase())
+    );
     if (matched) {
       utterance.voice = matched;
     }
     utterance.rate = 0.95;
+    if (onEnd) {
+      let called = false;
+      const done = () => {
+        if (!called) {
+          called = true;
+          onEnd();
+        }
+      };
+      utterance.onend = done;
+      utterance.onerror = done;
+    }
     window.speechSynthesis.speak(utterance);
   } catch {
-    // Visual draft card and readback banner always remain visible as fallback
+    onEnd?.();
   }
+}
+
+export function interpretVoiceConfirmation(text: string): "confirm" | "reject" | "unknown" {
+  const cleaned = text.trim().toLowerCase();
+  if (!cleaned) return "unknown";
+
+  const confirmWords = [
+    "haan",
+    "ha",
+    "han",
+    "hanji",
+    "haanji",
+    "yes",
+    "sahi",
+    "sahi hai",
+    "theek",
+    "theek hai",
+    "thik hai",
+    "barobar",
+    "ho",
+    "ok",
+    "okay",
+    "हाँ",
+    "हां",
+    "सही",
+    "सही है",
+    "हो",
+    "बरोबर",
+  ];
+  const rejectWords = [
+    "nahi",
+    "na",
+    "nai",
+    "no",
+    "galat",
+    "galat hai",
+    "cancel",
+    "radd",
+    "chook",
+    "nako",
+    "नहीं",
+    "नाही",
+    "गलत",
+    "चूक",
+  ];
+
+  if (rejectWords.some((w) => cleaned === w || cleaned.includes(w))) {
+    return "reject";
+  }
+  if (confirmWords.some((w) => cleaned === w || cleaned.includes(w))) {
+    return "confirm";
+  }
+  return "unknown";
 }
 
 export const DEMO_FALLBACK_UTTERANCES = [
@@ -141,4 +212,6 @@ export const DEMO_FALLBACK_UTTERANCES = [
   "Gupta ji ne 300 rupaye diye.",
   "Verma ji ko derh sau ka samaan udhaar diya.",
   "Sharma ji ka kitna baaki hai?",
+  "500 nahi, 50 rupaye the.",
+  "Ruko, pichla transaction hata do.",
 ];
