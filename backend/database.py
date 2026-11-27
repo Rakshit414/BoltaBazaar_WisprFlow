@@ -27,11 +27,14 @@ def get_connection(connect_timeout: int = 8) -> Iterator[psycopg.Connection]:
     if not database_url:
         raise RuntimeError("DATABASE_URL is not configured")
 
-    conn = psycopg.connect(
-        database_url,
-        row_factory=dict_row,
-        connect_timeout=connect_timeout,
-    )
+    connect_kwargs: dict[str, object] = {
+        "row_factory": dict_row,
+        "connect_timeout": connect_timeout,
+    }
+    if ".neon.tech" in database_url and "sslmode=" not in database_url:
+        connect_kwargs["sslmode"] = "require"
+
+    conn = psycopg.connect(database_url, **connect_kwargs)
     try:
         yield conn
     finally:

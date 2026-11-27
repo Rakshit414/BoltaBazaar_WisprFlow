@@ -257,6 +257,7 @@ def health_check() -> dict[str, object]:
 def get_settings() -> SettingsResponse:
     db_ok, _ = check_db_health()
     if db_ok:
+        ensure_schema_initialized()
         try:
             with get_connection() as conn:
                 with conn.cursor() as cur:
@@ -281,6 +282,7 @@ def update_settings(payload: SettingsUpdateRequest) -> SettingsResponse:
 
     db_ok, _ = check_db_health()
     if db_ok:
+        ensure_schema_initialized()
         try:
             with get_connection() as conn:
                 with conn.cursor() as cur:
@@ -394,6 +396,7 @@ async def parse_voice(payload: VoiceParseRequest):
 
     db_ok, _ = check_db_health()
     if db_ok and not extraction.needs_clarification:
+        ensure_schema_initialized()
         try:
             with get_connection() as conn:
                 matched_customer_row = None

@@ -56,6 +56,25 @@ npm.cmd --prefix frontend install
 npm.cmd --prefix frontend run dev
 ```
 
+## Cloud Deployment (Neon + Render + Vercel)
+
+No secrets or service URLs are committed in this repository; configure them in each hosting dashboard:
+
+1. **Database (Neon):**
+   - Create a PostgreSQL 16 project in Neon and copy the `DATABASE_URL` (`sslmode=require`).
+   - Optionally paste `backend/migrations/init.sql` in the Neon SQL Editor (the backend also applies `init.sql` idempotently on startup/first DB request).
+2. **Backend (Render):**
+   - Connect `Rakshit414/Bolta-Bazaar_WisprFlow` (`main` branch) or use `render.yaml`.
+   - **Root Directory:** `backend` | **Python:** `3.13.5` (`backend/.python-version`)
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
+   - **Health Check Path:** `/api/health`
+   - **Environment Variables:** `DATABASE_URL`, `FRONTEND_URL` (your Vercel URL), plus optional `LLM_PROVIDER`, `LLM_MODEL`, `GEMINI_API_KEY` / `GROQ_API_KEY`.
+3. **Frontend (Vercel):**
+   - Import the repo with **Root Directory:** `frontend` (Framework: `Vite`, Build: `npm run build`, Output: `dist`; SPA refresh rewrites configured in `frontend/vercel.json`).
+   - **Environment Variable:** `VITE_API_URL` set to your Render backend URL.
+   - Update `FRONTEND_URL` on Render to match your exact Vercel HTTPS origin (`https://<your-app>.vercel.app`, without trailing slash).
+
 ## Environment Variables
 
 See `.env.example`:
