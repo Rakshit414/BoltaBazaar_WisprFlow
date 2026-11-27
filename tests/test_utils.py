@@ -1,0 +1,60 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+
+import pytest
+
+from utils import (
+    format_inr_from_paise,
+    normalize_amount_paise,
+    normalize_customer_name,
+    rupees_to_paise,
+)
+
+
+def test_hindi_colloquial_amounts_to_paise():
+    assert normalize_amount_paise("derh sau rupaye") == 15000
+    assert normalize_amount_paise("dhai sau") == 25000
+    assert normalize_amount_paise("sawa sau") == 12500
+    assert normalize_amount_paise("paune do sau") == 17500
+    assert normalize_amount_paise("saade teen sau") == 35000
+    assert normalize_amount_paise("ek hazaar") == 100000
+    assert normalize_amount_paise("hazaar") == 100000
+    assert normalize_amount_paise("ek lakh") == 10000000
+
+
+def test_marathi_colloquial_amounts_to_paise():
+    assert normalize_amount_paise("didshe rupaye") == 15000
+    assert normalize_amount_paise("adichshe rupaye") == 25000
+    assert normalize_amount_paise("दीडशे") == 15000
+    assert normalize_amount_paise("अडीचशे") == 25000
+
+
+def test_inline_correction_uses_final_amount():
+    assert normalize_amount_paise("Sharma ko 800 udhaar likho... arey nahi, 800 nahi 80 rupaye the.") == 8000
+    assert normalize_amount_paise("500 nahi, 50 rupaye the.") == 5000
+
+
+def test_rupees_to_paise_exact_decimal_no_float_drift():
+    assert rupees_to_paise("19.99") == 1999
+    assert rupees_to_paise(125.5) == 12550
+    with pytest.raises(ValueError):
+        rupees_to_paise(float("nan"))
+    with pytest.raises(ValueError):
+        rupees_to_paise(float("inf"))
+
+
+def test_indian_digit_grouping_formatting():
+    assert format_inr_from_paise(40000) == "₹400"
+    assert format_inr_from_paise(10000000) == "₹1,00,000"
+    assert format_inr_from_paise(12550) == "₹125.50"
+    assert format_inr_from_paise(-50000) == "-₹500"
+
+
+def test_customer_name_normalization_strips_honorifics():
+    assert normalize_customer_name("Sharma ji") == "sharma"
+    assert normalize_customer_name("Ramesh Sharma Ji") == "ramesh sharma"
+    assert normalize_customer_name("Patil Kaka") == "patil"
+    assert normalize_customer_name("Sunita Tai") == "sunita"
+    assert normalize_customer_name("Gupta Bhai") == "gupta"
