@@ -1,6 +1,10 @@
 import React from "react";
 import { UIStrings } from "../i18n";
-import { CustomerCandidate, VoiceDraftResponse } from "../services/api";
+import {
+  CustomerCandidate,
+  TargetTransactionPreview,
+  VoiceDraftResponse,
+} from "../services/api";
 
 interface DraftCardProps {
   draft: VoiceDraftResponse;
@@ -8,7 +12,9 @@ interface DraftCardProps {
   isSaving: boolean;
   isVoiceConfirmListening: boolean;
   selectedCustomer: CustomerCandidate | null;
+  selectedTarget: TargetTransactionPreview | null;
   onSelectCandidate: (candidate: CustomerCandidate) => void;
+  onSelectTarget: (target: TargetTransactionPreview) => void;
   onStartVoiceConfirm: () => void;
   onConfirm: () => void;
   onReject: () => void;
@@ -20,12 +26,21 @@ export const DraftCard: React.FC<DraftCardProps> = ({
   isSaving,
   isVoiceConfirmListening,
   selectedCustomer,
+  selectedTarget,
   onSelectCandidate,
+  onSelectTarget,
   onStartVoiceConfirm,
   onConfirm,
   onReject,
 }) => {
   const { extraction, formatted_amount, readback_text } = draft;
+
+  const formatTxType = (type: string | null) => {
+    if (type === "CREDIT_GIVEN") return strings.creditLabel;
+    if (type === "PAYMENT_RECEIVED") return strings.paymentLabel;
+    if (type === "CASH_SALE") return strings.cashSaleLabel;
+    return type || "";
+  };
 
   const typeLabel =
     extraction.intent === "CORRECTION"
@@ -34,25 +49,32 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         ? strings.undoLabel
         : extraction.intent === "BALANCE_QUERY"
           ? strings.balanceQueryLabel
-          : extraction.transaction_type === "CREDIT_GIVEN"
-            ? strings.creditLabel
-            : extraction.transaction_type === "PAYMENT_RECEIVED"
-              ? strings.paymentLabel
-              : extraction.transaction_type === "CASH_SALE"
-                ? strings.cashSaleLabel
-                : extraction.intent;
+          : formatTxType(extraction.transaction_type) || extraction.intent;
 
   const isCredit = extraction.transaction_type === "CREDIT_GIVEN";
+  const activeTarget = selectedTarget || draft.target_transaction;
   const displayName =
     selectedCustomer?.name ||
     draft.matched_customer?.name ||
+    activeTarget?.customer_name ||
     draft.balance_query_result?.name ||
     extraction.customer_name;
 
-  const needsSelection =
+  const needsCustomerSelection =
     draft.disambiguation_required &&
     draft.customer_candidates.length > 0 &&
     selectedCustomer === null;
+
+  const needsTargetSelection =
+    !needsCustomerSelection &&
+    draft.target_disambiguation_required &&
+    draft.target_candidates.length > 0 &&
+    selectedTarget === null;
+
+  const showConfirmationButtons =
+    !needsCustomerSelection &&
+    !needsTargetSelection &&
+    (draft.requires_confirmation || selectedCustomer !== null || selectedTarget !== null);
 
   return (
     <section
@@ -92,14 +114,12 @@ export const DraftCard: React.FC<DraftCardProps> = ({
 
       <p className="mt-1 text-lg font-bold text-slate-800">{typeLabel}</p>
 
-      {draft.target_transaction && (
+      {activeTarget && (
         <div className="mt-3 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
           <span>{strings.replacingEntryLabel} </span>
           <span>
-            {draft.target_transaction.customer_name
-              ? `${draft.target_transaction.customer_name} • `
-              : ""}
-            {draft.target_transaction.formatted_amount}
+            {activeTarget.customer_name ? `${activeTarget.customer_name} • ` : ""}
+            {activeTarget.formatted_amount} ({formatTxType(activeTarget.type)})
           </span>
         </div>
       )}
@@ -108,7 +128,7 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         {readback_text}
       </p>
 
-      {needsSelection && (
+      {needsCustomerSelection && (
         <div className="mt-4 flex flex-col gap-2">
           <p className="text-sm font-bold text-slate-700">
             {strings.chooseCustomerTitle}
@@ -134,7 +154,43 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         </div>
       )}
 
-      {!needsSelection && (draft.requires_confirmation || selectedCustomer !== null) && (
+      {needsTargetSelection && (
+        <div className="mt-4 flex flex-col gap-2">
+          <p className="text-sm font-bold text-slate-700">
+            {strings.chooseTargetTitle}
+          </p>
+          {draft.target_candidates.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectTarget(item)}
+              className="flex min-h-[56px] items-center justify-between gap-2 rounded-xl border-2 border-slate-900 bg-amber-50 px-4 py-3 text-left hover:bg-amber-200 active:scale-95"
+            >
+              <div>
+                <p className="text-base font-extrabold text-slate-950">
+                  {item.customer_name || formatTxType(item.type)}
+                </p>
+                <p className="text-xs font-semibold text-slate-700">
+                  {formatTxType(item.type)} •{" "}
+                  {new Date(item.created_at).toLocaleString()}
+                </p>
+              </div>
+              <span className="text-xl font-black text-slate-950">
+                {item.formatted_amount}
+              </span>
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={onReject}
+            className="mt-1 min-h-[48px] rounded-xl border-2 border-red-700 bg-red-50 px-4 py-2 text-lg font-extrabold text-red-800 hover:bg-red-100"
+          >
+            {strings.galatHai}
+          </button>
+        </div>
+      )}
+
+      {showConfirmationButtons && (
         <div className="mt-4 flex flex-col gap-3">
           <button
             type="button"

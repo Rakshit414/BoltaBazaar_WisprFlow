@@ -41,6 +41,8 @@ export interface VoiceDraftResponse {
   disambiguation_required: boolean;
   customer_candidates: CustomerCandidate[];
   matched_customer: CustomerCandidate | null;
+  target_disambiguation_required: boolean;
+  target_candidates: TargetTransactionPreview[];
   target_transaction: TargetTransactionPreview | null;
   balance_query_result: CustomerCandidate | null;
   readback_text: string;
@@ -113,12 +115,20 @@ export class ApiRequestError extends Error {
   status: number;
   code?: string;
   candidates?: CustomerCandidate[];
+  targetCandidates?: TargetTransactionPreview[];
 
-  constructor(message: string, status: number, code?: string, candidates?: CustomerCandidate[]) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    candidates?: CustomerCandidate[],
+    targetCandidates?: TargetTransactionPreview[]
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.candidates = candidates;
+    this.targetCandidates = targetCandidates;
   }
 }
 
@@ -126,7 +136,13 @@ async function parseErrorResponse(res: Response, fallbackMsg: string): Promise<A
   try {
     const body = await res.json();
     const message = body?.error?.message || fallbackMsg;
-    return new ApiRequestError(message, res.status, body?.error?.code, body?.candidates);
+    return new ApiRequestError(
+      message,
+      res.status,
+      body?.error?.code,
+      body?.candidates,
+      body?.target_candidates
+    );
   } catch {
     return new ApiRequestError(fallbackMsg, res.status);
   }
@@ -154,12 +170,17 @@ export async function updateSettings(language: AppLanguage): Promise<SettingsRes
 
 export async function parseVoiceTranscript(
   transcript: string,
-  languageHint?: AppLanguage
+  languageHint?: AppLanguage,
+  selectedCustomerId?: string | null
 ): Promise<VoiceDraftResponse> {
   const res = await fetch(`${API_BASE}/api/voice/parse`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transcript, language_hint: languageHint }),
+    body: JSON.stringify({
+      transcript,
+      language_hint: languageHint,
+      selected_customer_id: selectedCustomerId || null,
+    }),
   });
   if (!res.ok) {
     throw await parseErrorResponse(res, "Parse request failed");

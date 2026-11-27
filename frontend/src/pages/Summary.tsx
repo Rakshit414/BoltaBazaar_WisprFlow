@@ -7,32 +7,41 @@ interface SummaryProps {
 
 export const Summary: React.FC<SummaryProps> = ({ strings }) => {
   const cards = [
-    { label: strings.dailySales, value: "₹0" },
-    { label: strings.cashCollected, value: "₹0" },
-    { label: strings.creditGiven, value: "₹0" },
-    { label: strings.totalPending, value: "₹0" },
+    strings.dailySales,
+    strings.cashCollected,
+    strings.creditGiven,
+    strings.totalPending,
   ];
 
   return (
     <div className="flex flex-col gap-4">
-      <h2 className="text-2xl font-extrabold text-slate-950">
-        {strings.summaryTitle}
-      </h2>
-      <div className="grid grid-cols-2 gap-3">
-        {cards.map((card) => (
-          <div
-            key={card.label}
-            className="rounded-2xl border-2 border-slate-900 bg-white p-4 shadow-sm"
-          >
-            <p className="text-sm font-bold text-slate-700">{card.label}</p>
-            <p className="mt-1 text-3xl font-black text-slate-950">{card.value}</p>
-          </div>
-        ))}
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-2xl font-extrabold text-slate-950">
+          {strings.summaryTitle}
+        </h2>
+        <span className="rounded-full bg-amber-200 px-3 py-1 text-xs font-extrabold text-slate-950">
+          {strings.comingSoonLabel}
+        </span>
       </div>
-      <div className="rounded-2xl border-2 border-dashed border-slate-400 bg-white p-5 text-center">
-        <p className="text-base font-semibold text-slate-800">
+
+      <div className="rounded-2xl border-2 border-dashed border-amber-700 bg-amber-100/80 p-5 text-center">
+        <p className="text-base font-bold text-slate-900">
           {strings.summaryEmpty}
         </p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        {cards.map((label) => (
+          <div
+            key={label}
+            className="rounded-2xl border-2 border-dashed border-slate-400 bg-white/80 p-4"
+          >
+            <p className="text-sm font-bold text-slate-700">{label}</p>
+            <p className="mt-2 text-lg font-extrabold text-slate-500">
+              {strings.comingSoonLabel}
+            </p>
+          </div>
+        ))}
       </div>
     </div>
   );

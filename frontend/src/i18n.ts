@@ -18,6 +18,7 @@ export interface UIStrings {
   voiceConfirmPrompt: string;
   voiceConfirmListening: string;
   chooseCustomerTitle: string;
+  chooseTargetTitle: string;
   replacingEntryLabel: string;
   updatedBalanceLabel: string;
   creditLabel: string;
@@ -44,6 +45,7 @@ export interface UIStrings {
   noHistoryYet: string;
   summaryTitle: string;
   summaryEmpty: string;
+  comingSoonLabel: string;
   dailySales: string;
   cashCollected: string;
   creditGiven: string;
@@ -73,6 +75,7 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     voiceConfirmPrompt: "बोलें: 'हाँ' या 'नहीं'",
     voiceConfirmListening: "'हाँ' या 'नहीं' सुन रहे हैं...",
     chooseCustomerTitle: "सही ग्राहक चुनें",
+    chooseTargetTitle: "सही एंट्री चुनें",
     replacingEntryLabel: "पिछली एंट्री:",
     updatedBalanceLabel: "नया बकाया:",
     creditLabel: "उधार दिया",
@@ -98,7 +101,8 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     transcriptLabel: "बोला गया:",
     noHistoryYet: "अभी कोई लेन-देन नहीं है।",
     summaryTitle: "आज का हिसाब",
-    summaryEmpty: "आज का पूरा ब्रीफिंग व स्टॉक रिपोर्ट Day 3–4 में जुड़ेंगे।",
+    summaryEmpty: "दैनिक हिसाब व स्टॉक ब्रीफिंग Day 3–4 में जुड़ेंगे। अभी नीचे सिर्फ प्लेसहोल्डर दिखाया गया है।",
+    comingSoonLabel: "जल्द आ रहा है",
     dailySales: "कुल बिक्री",
     cashCollected: "नकद आया",
     creditGiven: "उधार दिया",
@@ -126,6 +130,7 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     voiceConfirmPrompt: "बोला: 'हो' किंवा 'नाही'",
     voiceConfirmListening: "'हो' किंवा 'नाही' ऐकत आहे...",
     chooseCustomerTitle: "योग्य ग्राहक निवडा",
+    chooseTargetTitle: "योग्य नोंद निवडा",
     replacingEntryLabel: "मागील नोंद:",
     updatedBalanceLabel: "नवीन बाकी:",
     creditLabel: "उधार दिले",
@@ -151,7 +156,8 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     transcriptLabel: "बोललेले:",
     noHistoryYet: "अद्याप व्यवहार नाहीत.",
     summaryTitle: "आजचा हिशोब",
-    summaryEmpty: "सविस्तर दैनंदिन सारांश Day 3–4 मध्ये जोडला जाईल.",
+    summaryEmpty: "सविस्तर दैनंदिन सारांश Day 3–4 मध्ये जोडला जाईल. सध्या हे फक्त नियोजित विभाग आहेत.",
+    comingSoonLabel: "लवकरच येत आहे",
     dailySales: "एकूण विक्री",
     cashCollected: "रोख जमा",
     creditGiven: "उधार दिले",
@@ -179,6 +185,7 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     voiceConfirmPrompt: "Say 'Haan' or 'Nahi'",
     voiceConfirmListening: "Listening for 'Haan' or 'Nahi'...",
     chooseCustomerTitle: "Select the Right Customer",
+    chooseTargetTitle: "Select the Transaction to Update",
     replacingEntryLabel: "Previous entry:",
     updatedBalanceLabel: "Updated balance:",
     creditLabel: "Credit Given (Udhaar)",
@@ -204,7 +211,8 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     transcriptLabel: "Transcript:",
     noHistoryYet: "No transactions yet.",
     summaryTitle: "Today's Summary",
-    summaryEmpty: "Daily briefing & stock summary arrive in Day 3–4.",
+    summaryEmpty: "Daily briefing and live totals will be enabled in Day 3–4. Placeholder cards below do not represent ledger figures.",
+    comingSoonLabel: "Coming Soon",
     dailySales: "Daily Sales",
     cashCollected: "Cash Collected",
     creditGiven: "Credit Given",

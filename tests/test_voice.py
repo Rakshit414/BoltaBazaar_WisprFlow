@@ -109,6 +109,45 @@ def test_local_fallback_parses_core_phrases_and_flags_unclear():
     assert unclear.clarification_question is not None
 
 
+def test_eight_review_phrases_safety_and_non_mutation(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    client = TestClient(app)
+
+    cases = [
+        ("Sharma ji ne 500 rupaye udhaar liye.", "CREDIT_GIVEN", "Sharma ji", 50000, "CREDIT_GIVEN", False),
+        ("Gupta ji ne 300 rupaye diye.", "PAYMENT_RECEIVED", "Gupta ji", 30000, "PAYMENT_RECEIVED", False),
+        ("Verma ji ko derh sau ka samaan udhaar diya.", "CREDIT_GIVEN", "Verma ji", 15000, "CREDIT_GIVEN", False),
+        ("Sharma ji ka kitna baaki hai?", "BALANCE_QUERY", "Sharma ji", None, None, False),
+        ("500 nahi, 50 rupaye the.", "CORRECTION", None, 5000, None, False),
+        ("Ruko, pichla transaction hata do.", "UNDO", None, None, None, False),
+        ("Ramesh Sharma ko 200 diye.", "CREDIT_GIVEN", "Ramesh Sharma", 20000, "CREDIT_GIVEN", False),
+        ("Maine Gupta ji ko 500 ka maal diya aur unhone 200 diye.", "MIXED_TRANSACTION", "Gupta ji", None, None, True),
+    ]
+
+    for transcript, exp_intent, exp_cust, exp_paise, exp_tx_type, exp_clarify in cases:
+        res = client.post("/api/voice/parse", json={"transcript": transcript})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["db_mutated"] is False
+        assert body["extraction"]["intent"] == exp_intent
+        assert body["extraction"]["customer_name"] == exp_cust
+        assert body["amount_paise"] == exp_paise
+        assert body["extraction"]["transaction_type"] == exp_tx_type
+        assert body["extraction"]["needs_clarification"] is exp_clarify
+
+    targeted_corr = client.post("/api/voice/parse", json={"transcript": "Sharma ji ke 500 ko 50 kar do."}).json()
+    assert targeted_corr["extraction"]["intent"] == "CORRECTION"
+    assert targeted_corr["extraction"]["customer_name"] == "Sharma ji"
+    assert targeted_corr["amount_paise"] == 5000
+
+    scoped_undo = client.post("/api/voice/parse", json={"transcript": "Gupta ji ki last entry hata do."}).json()
+    assert scoped_undo["extraction"]["intent"] == "UNDO"
+    assert scoped_undo["extraction"]["customer_name"] == "Gupta ji"
+
+
 def test_api_health_settings_and_readonly_parse_without_env(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)

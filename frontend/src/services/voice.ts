@@ -23,6 +23,8 @@ interface SpeechRecognitionInstance extends EventTarget {
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
 
+let activeUtterance: SpeechSynthesisUtterance | null = null;
+
 function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   const w = window as unknown as {
     SpeechRecognition?: SpeechRecognitionConstructor;
@@ -115,6 +117,22 @@ export function startBrowserSpeechRecognition(opts: {
   };
 }
 
+export function stopSpeaking(): void {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    return;
+  }
+  if (activeUtterance) {
+    activeUtterance.onend = null;
+    activeUtterance.onerror = null;
+    activeUtterance = null;
+  }
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // ignore speech cancel errors
+  }
+}
+
 export function speakText(
   text: string,
   lang: "hi" | "mr" | "en" | "mixed",
@@ -125,7 +143,7 @@ export function speakText(
     return;
   }
   try {
-    window.speechSynthesis.cancel();
+    stopSpeaking();
     const utterance = new SpeechSynthesisUtterance(text);
     const targetLang = lang === "mixed" ? "hi-IN" : speechLangTag(lang);
     utterance.lang = targetLang;
@@ -137,9 +155,13 @@ export function speakText(
       utterance.voice = matched;
     }
     utterance.rate = 0.95;
+    activeUtterance = utterance;
     if (onEnd) {
       let called = false;
       const done = () => {
+        if (activeUtterance === utterance) {
+          activeUtterance = null;
+        }
         if (!called) {
           called = true;
           onEnd();
@@ -155,33 +177,13 @@ export function speakText(
 }
 
 export function interpretVoiceConfirmation(text: string): "confirm" | "reject" | "unknown" {
-  const cleaned = text.trim().toLowerCase();
-  if (!cleaned) return "unknown";
+  const cleaned = text.trim().toLowerCase().replace(/[.,!?;:"'()]/g, " ");
+  if (!cleaned.trim()) return "unknown";
 
-  const confirmWords = [
-    "haan",
-    "ha",
-    "han",
-    "hanji",
-    "haanji",
-    "yes",
-    "sahi",
-    "sahi hai",
-    "theek",
-    "theek hai",
-    "thik hai",
-    "barobar",
-    "ho",
-    "ok",
-    "okay",
-    "हाँ",
-    "हां",
-    "सही",
-    "सही है",
-    "हो",
-    "बरोबर",
-  ];
-  const rejectWords = [
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  const normalized = tokens.join(" ");
+
+  const rejectPhrases = new Set([
     "nahi",
     "na",
     "nai",
@@ -196,19 +198,43 @@ export function interpretVoiceConfirmation(text: string): "confirm" | "reject" |
     "नाही",
     "गलत",
     "चूक",
-  ];
+  ]);
+  const confirmPhrases = new Set([
+    "haan",
+    "ha",
+    "han",
+    "hanji",
+    "haanji",
+    "yes",
+    "sahi",
+    "sahi hai",
+    "theek",
+    "theek hai",
+    "thik",
+    "thik hai",
+    "barobar",
+    "ho",
+    "ok",
+    "okay",
+    "हाँ",
+    "हां",
+    "सही",
+    "सही है",
+    "हो",
+    "बरोबर",
+  ]);
 
-  if (rejectWords.some((w) => cleaned === w || cleaned.includes(w))) {
+  if (rejectPhrases.has(normalized) || tokens.some((t) => rejectPhrases.has(t))) {
     return "reject";
   }
-  if (confirmWords.some((w) => cleaned === w || cleaned.includes(w))) {
+  if (confirmPhrases.has(normalized) || tokens.some((t) => confirmPhrases.has(t))) {
     return "confirm";
   }
   return "unknown";
 }
 
 export const DEMO_FALLBACK_UTTERANCES = [
-  "Sharma ji ne 500 udhaar liye.",
+  "Sharma ji ne 500 rupaye udhaar liye.",
   "Gupta ji ne 300 rupaye diye.",
   "Verma ji ko derh sau ka samaan udhaar diya.",
   "Sharma ji ka kitna baaki hai?",

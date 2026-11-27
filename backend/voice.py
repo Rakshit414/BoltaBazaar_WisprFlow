@@ -11,6 +11,7 @@ import httpx
 
 from schemas import AppLanguage, LLMExtractionResult, ParserMode
 from utils import (
+    extract_correction_amounts,
     extract_correction_clause,
     format_inr_from_paise,
     normalize_amount_paise,
@@ -36,15 +37,44 @@ Rules:
 - Do not include any extra properties."""
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
-_MARATHI_HINTS = ("aahe", "ahe", "dile", "ghetle", "didshe", "adichshe", "kaka", "tai", "आहे", "दिले", "घेतले", "दीडशे", "अडीचशे")
-_ENGLISH_HINTS = ("credit", "paid", "payment", "balance", "owe", "owes", "undo", "summary", "gave", "took")
+_MARATHI_HINTS = (
+    "aahe",
+    "ahe",
+    "dile",
+    "ghetle",
+    "didshe",
+    "adichshe",
+    "kaka",
+    "tai",
+    "आहे",
+    "दिले",
+    "घेतले",
+    "दीडशे",
+    "अडीचशे",
+)
+_ENGLISH_HINTS = (
+    "credit",
+    "paid",
+    "payment",
+    "balance",
+    "owe",
+    "owes",
+    "undo",
+    "summary",
+    "gave",
+    "took",
+)
 
 _UNDO_RE = re.compile(
-    r"\b(undo|hata\s*do|hatado|cancel\s*last|pichla.*(?:hata|cancel|mitao|radd)|मागील.*काढा)\b",
+    r"\b(undo|hata\s*do|hatado|cancel\s*last|last\s+entry\s+(?:hata|delete|cancel)|pichla.*(?:hata|cancel|mitao|radd)|मागील.*काढा)\b",
     re.IGNORECASE,
 )
 _CORRECTION_ONLY_RE = re.compile(
-    r"^\s*(?:arey\s+)?(?:\d+|[\w\s]+)?\s*(?:nahi|नहीं|ki\s+jagah|badal\s+kar)\b",
+    r"^\s*(?:arey\s+)?(?:\d+|[\w\s]+)?\s*(?:nahi|नहीं|ki\s+jagah|badal\s*kar)\b",
+    re.IGNORECASE,
+)
+_TARGETED_CORRECTION_RE = re.compile(
+    r"(?:\b\d[\d,]*(?:\.\d{1,2})?\s*(?:rupaye|rs|₹)?\s*(?:ko|ki\s+jagah|se\s+badal\s*kar)\s*\d[\d,]*(?:\.\d{1,2})?\s*(?:rupaye|rs|₹)?\s*(?:kar\s*do|kardo|likho|likh\s*do|the)\b|\bbadal\s*kar\s+\d)",
     re.IGNORECASE,
 )
 _BALANCE_RE = re.compile(
@@ -60,11 +90,16 @@ _PAYMENT_RE = re.compile(
     re.IGNORECASE,
 )
 _CREDIT_RE = re.compile(
-    r"\b(udhaar|udhar|khata|credit|likho|likh\s+do|liye|liya|samaan|उधार|लिखो|घेतले)\b",
+    r"\b(udhaar|udhar|khata|credit|likho|likh\s+do|liye|liya|samaan|maal\s+diya|उधार|लिखो|घेतले)\b",
     re.IGNORECASE,
 )
+_KO_GIVEN_RE = re.compile(r"\bko\b.*\b(diye|diya|dile|दिए|दिले)\b", re.IGNORECASE)
 _CASH_SALE_RE = re.compile(r"\b(cash\s+sale|nakad|nagad|नकद|रोख)\b", re.IGNORECASE)
-
+_COMPOUND_JOINER_RE = re.compile(r"\b(aur|and|unhone|usne|phir|fir)\b", re.IGNORECASE)
+_LEADING_PRONOUN_RE = re.compile(
+    r"^\s*(?:maine|humne|main|hamne|me|mi|i)\s+",
+    re.IGNORECASE,
+)
 _CUSTOMER_LEAD_RE = re.compile(
     r"^\s*([A-Za-z\u0900-\u097F]+(?:\s+[A-Za-z\u0900-\u097F]+){0,2}?)\s+(?:ko|ne|ka|ki|ke|ने|को|का|ची|चा)\b",
     re.IGNORECASE,
@@ -81,7 +116,9 @@ def detect_language(transcript: str, language_hint: Optional[AppLanguage] = None
         return "mixed"
     if has_devanagari:
         return language_hint if language_hint in {"hi", "mr"} else "hi"
-    if any(word in lowered for word in _ENGLISH_HINTS) and not re.search(r"\b(ne|ko|ka|udhaar|diye|baaki|rupaye)\b", lowered):
+    if any(word in lowered for word in _ENGLISH_HINTS) and not re.search(
+        r"\b(ne|ko|ka|udhaar|diye|baaki|rupaye)\b", lowered
+    ):
         return "en"
     if language_hint in {"hi", "mr", "en"}:
         return language_hint
@@ -105,6 +142,11 @@ def _clarification_prompt(lang: str, kind: str) -> str:
             "mr": "Kontya grahakache naav lihayche aahe?",
             "en": "Which customer is this for?",
         },
+        "single_entry": {
+            "hi": "Ek baar mein ek hi len-den bolein — pehle udhaar ya pehle jama?",
+            "mr": "Ekaveli ekach vyavahar bola — aadhi udhar ki aadhi jama?",
+            "en": "Please speak one transaction at a time — credit or payment first?",
+        },
     }
     bucket = prompts.get(kind, prompts["repeat"])
     if lang == "mr":
@@ -115,13 +157,36 @@ def _clarification_prompt(lang: str, kind: str) -> str:
 
 
 def _extract_customer_name(transcript: str) -> Optional[str]:
-    match = _CUSTOMER_LEAD_RE.match(transcript)
+    without_pronoun = _LEADING_PRONOUN_RE.sub("", transcript.strip())
+    match = _CUSTOMER_LEAD_RE.match(without_pronoun)
     if not match:
         return None
     raw_name = match.group(1).strip()
-    if normalize_customer_name(raw_name) in {"", "aaj", "kal", "pichla", "ruko", "mujhe", "hum"}:
+    if normalize_customer_name(raw_name) in {
+        "",
+        "aaj",
+        "kal",
+        "pichla",
+        "ruko",
+        "mujhe",
+        "hum",
+        "maine",
+        "humne",
+        "last",
+    }:
         return None
     return raw_name
+
+
+def _is_multi_clause_compound(transcript: str) -> bool:
+    """Detect compound multi-transaction sentences (not inline 'nahi' corrections)."""
+    if re.search(r"\b(?:nahi|नहीं)\b", transcript, re.IGNORECASE):
+        return False
+    if not _COMPOUND_JOINER_RE.search(transcript):
+        return False
+    parts = _COMPOUND_JOINER_RE.split(transcript)
+    amount_clauses = sum(1 for part in parts if normalize_amount_paise(part) is not None)
+    return amount_clauses >= 2
 
 
 def parse_with_local_fallback(
@@ -141,9 +206,12 @@ def parse_with_local_fallback(
             clarification_question=_clarification_prompt(lang, "repeat"),
         )
 
+    customer_name = _extract_customer_name(cleaned)
+
     if _UNDO_RE.search(cleaned):
         return LLMExtractionResult(
             intent="UNDO",
+            customer_name=customer_name,
             language_detected=lang,
             confidence=0.9,
             needs_clarification=False,
@@ -157,22 +225,34 @@ def parse_with_local_fallback(
             needs_clarification=False,
         )
 
-    customer_name = _extract_customer_name(cleaned)
-    amount_paise = normalize_amount_paise(cleaned)
-    amount_rupees = (amount_paise / 100) if amount_paise is not None else None
+    # Compound / mixed multi-transaction utterances must clarify rather than drop an entry
+    if _is_multi_clause_compound(cleaned):
+        return LLMExtractionResult(
+            intent="MIXED_TRANSACTION",
+            customer_name=customer_name,
+            language_detected=lang,
+            confidence=0.5,
+            needs_clarification=True,
+            clarification_question=_clarification_prompt(lang, "single_entry"),
+        )
 
-    # Handle pure inline correction like "500 nahi, 50 rupaye the."
-    if _CORRECTION_ONLY_RE.match(cleaned) and not customer_name:
-        corrected_tail = extract_correction_clause(cleaned)
-        corrected_paise = normalize_amount_paise(corrected_tail)
-        if corrected_paise is not None:
+    # Targeted correction ("Sharma ji ke 500 ko 50 kar do.") or pure inline correction ("500 nahi, 50 rupaye the.")
+    if _TARGETED_CORRECTION_RE.search(cleaned) or (
+        _CORRECTION_ONLY_RE.match(cleaned) and not customer_name
+    ):
+        _, new_paise = extract_correction_amounts(cleaned)
+        if new_paise is not None and new_paise > 0:
             return LLMExtractionResult(
                 intent="CORRECTION",
-                amount=corrected_paise / 100,
+                customer_name=customer_name,
+                amount=new_paise / 100,
                 language_detected=lang,
                 confidence=0.88,
                 needs_clarification=False,
             )
+
+    amount_paise = normalize_amount_paise(cleaned)
+    amount_rupees = (amount_paise / 100) if amount_paise is not None else None
 
     if _BALANCE_RE.search(cleaned) and amount_paise is None:
         if not customer_name:
@@ -195,7 +275,9 @@ def parse_with_local_fallback(
     if _CASH_SALE_RE.search(cleaned):
         tx_type = "CASH_SALE"
         intent = "CASH_SALE"
-    elif _CREDIT_RE.search(cleaned):
+    elif _CREDIT_RE.search(cleaned) or (
+        _KO_GIVEN_RE.search(cleaned) and not re.search(r"\b(wapas|waapas|return)\b", cleaned, re.IGNORECASE)
+    ):
         tx_type = "CREDIT_GIVEN"
         intent = "CREDIT_GIVEN"
     elif _PAYMENT_RE.search(cleaned):
@@ -339,18 +421,39 @@ def build_readback_text(extraction: LLMExtractionResult, amount_paise: Optional[
         return f"{amount_label} nakad bikri. Sahi hai?"
 
     if extraction.intent == "UNDO":
+        prefix = f"{name} ki " if name else ""
         if extraction.language_detected == "en":
-            return "Remove the last transaction. Is this right?"
+            return (
+                f"Remove {name}'s last transaction. Is this right?"
+                if name
+                else "Remove the last transaction. Is this right?"
+            )
         if extraction.language_detected == "mr":
-            return "Magil nond radda karaychi aahe. Barobar aahe ka?"
-        return "Pichla transaction hatana hai. Sahi hai?"
+            return (
+                f"{name} yanchi magil nond radda karaychi aahe. Barobar aahe ka?"
+                if name
+                else "Magil nond radda karaychi aahe. Barobar aahe ka?"
+            )
+        return f"{prefix}pichla transaction hatana hai. Sahi hai?".capitalize() if not prefix else f"{name} ka pichla transaction hatana hai. Sahi hai?"
 
     if extraction.intent == "CORRECTION" and amount_paise is not None:
         if extraction.language_detected == "en":
-            return f"Update last entry to {amount_label}. Is this right?"
+            return (
+                f"Update {name}'s entry to {amount_label}. Is this right?"
+                if name
+                else f"Update last entry to {amount_label}. Is this right?"
+            )
         if extraction.language_detected == "mr":
-            return f"Magil nond badlun {amount_label} karaychi. Barobar aahe ka?"
-        return f"Naya amount {amount_label} karna hai. Sahi hai?"
+            return (
+                f"{name} chi nond badlun {amount_label} karaychi. Barobar aahe ka?"
+                if name
+                else f"Magil nond badlun {amount_label} karaychi. Barobar aahe ka?"
+            )
+        return (
+            f"{name} ki entry badal kar {amount_label} karna hai. Sahi hai?"
+            if name
+            else f"Naya amount {amount_label} karna hai. Sahi hai?"
+        )
 
     if extraction.intent == "BALANCE_QUERY" and name:
         return f"{name} ka hisaab dekh rahe hain."
@@ -365,6 +468,14 @@ def build_disambiguation_readback(spoken_name: str, candidate_names: list[str], 
     if lang == "mr":
         return f"Konte {spoken_name}? {joined}?"
     return f"Kaunse {spoken_name}? {joined}?"
+
+
+def build_target_disambiguation_readback(lang: str) -> str:
+    if lang == "en":
+        return "Multiple matching entries found. Please select the exact transaction."
+    if lang == "mr":
+        return "Ekahun adhik nondi sapadlya. Yogya nond nivda."
+    return "Ek se zyada entries mili hain. Sahi transaction chunein."
 
 
 def build_balance_readback(customer_name: str, balance_paise: int, lang: str) -> str:

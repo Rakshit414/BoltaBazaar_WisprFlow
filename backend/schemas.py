@@ -87,6 +87,7 @@ class VoiceParseRequest(BaseModel):
 
     transcript: str = Field(min_length=1, max_length=1000)
     language_hint: Optional[AppLanguage] = None
+    selected_customer_id: Optional[UUID] = None
 
 
 class VoiceDraftResponse(BaseModel):
@@ -102,6 +103,8 @@ class VoiceDraftResponse(BaseModel):
     disambiguation_required: bool = False
     customer_candidates: list[CustomerCandidate] = Field(default_factory=list)
     matched_customer: Optional[CustomerCandidate] = None
+    target_disambiguation_required: bool = False
+    target_candidates: list[TargetTransactionPreview] = Field(default_factory=list)
     target_transaction: Optional[TargetTransactionPreview] = None
     balance_query_result: Optional[CustomerCandidate] = None
     readback_text: str

@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 import pytest
 
 from utils import (
+    extract_correction_amounts,
     format_inr_from_paise,
     normalize_amount_paise,
     normalize_customer_name,
@@ -34,6 +35,12 @@ def test_marathi_colloquial_amounts_to_paise():
 def test_inline_correction_uses_final_amount():
     assert normalize_amount_paise("Sharma ko 800 udhaar likho... arey nahi, 800 nahi 80 rupaye the.") == 8000
     assert normalize_amount_paise("500 nahi, 50 rupaye the.") == 5000
+
+
+def test_extract_correction_amounts_pairs():
+    assert extract_correction_amounts("Sharma ji ke 500 ko 50 kar do.") == (50000, 5000)
+    assert extract_correction_amounts("500 nahi, 50 rupaye the.") == (50000, 5000)
+    assert extract_correction_amounts("badal kar 75 kar do") == (None, 7500)
 
 
 def test_rupees_to_paise_exact_decimal_no_float_drift():

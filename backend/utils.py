@@ -218,6 +218,26 @@ def extract_correction_clause(text: str) -> str:
     return text
 
 
+_CORRECTION_PAIR_RE = re.compile(
+    r"(?P<old>\d[\d,]*(?:\.\d{1,2})?)\s*(?:rupaye|rs|₹)?\s*"
+    r"(?:nahi|नहीं|ko|ki\s+jagah|badal\s*kar)\s*,?\s*"
+    r"(?P<new>\d[\d,]*(?:\.\d{1,2})?)",
+    re.IGNORECASE,
+)
+
+
+def extract_correction_amounts(text: str) -> tuple[Optional[int], Optional[int]]:
+    """Extract (old_amount_paise, new_amount_paise) from correction phrases when present."""
+    if not text or not text.strip():
+        return None, None
+    match = _CORRECTION_PAIR_RE.search(text)
+    if match:
+        old_p = rupees_to_paise(match.group("old"))
+        new_p = rupees_to_paise(match.group("new"))
+        return (old_p if old_p > 0 else None), (new_p if new_p > 0 else None)
+    return None, normalize_amount_paise(text)
+
+
 def _parse_base_number(token: str) -> Optional[int]:
     cleaned = token.replace(",", "").strip()
     if re.fullmatch(r"\d+", cleaned):

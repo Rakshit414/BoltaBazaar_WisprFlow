@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for Bolta Bazaar (Day 2 Ledger Integration)."""
+"""FastAPI application entrypoint for Bolta Bazaar (Day 2.1 Reliability)."""
 
 from __future__ import annotations
 
@@ -11,14 +11,16 @@ from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from customers import list_customers_with_balances, resolve_customer_match
+from customers import get_customer_by_id, list_customers_with_balances, resolve_customer_match
 from database import check_db_health, get_connection, init_schema
 from ledger import (
     AmbiguousCustomerError,
+    AmbiguousTargetTransactionError,
     LedgerBusinessError,
     confirm_transaction,
     get_customer_history,
     get_last_active_transaction,
+    resolve_target_preview,
 )
 from schemas import (
     AppLanguage,
@@ -30,10 +32,12 @@ from schemas import (
     LastTransactionResponse,
     SettingsResponse,
     SettingsUpdateRequest,
+    TargetTransactionPreview,
     VoiceDraftResponse,
     VoiceParseRequest,
 )
 from utils import (
+    extract_correction_amounts,
     format_inr_from_paise,
     normalize_amount_paise,
     normalize_customer_name,
@@ -43,6 +47,7 @@ from voice import (
     build_balance_readback,
     build_disambiguation_readback,
     build_readback_text,
+    build_target_disambiguation_readback,
     parse_voice_transcript,
 )
 
@@ -82,6 +87,11 @@ def localized_error(code: str, lang: AppLanguage = "hi") -> dict[str, str]:
             "mr": "Badalnyasathi kinva kadhnyasathi magil nond milali nahi.",
             "en": "No active transaction found to update or undo.",
         },
+        "matching_transaction_not_found": {
+            "hi": "Is rashi ki koi active entry nahi mili. Kripya grahak aur rashi check karein.",
+            "mr": "Ya rakkamechi kontihi sakriya nond sapadli nahi. Krupaya tapasa.",
+            "en": "No matching active transaction found for that amount.",
+        },
         "already_voided": {
             "hi": "Yeh transaction pehle hi hataya ya badla ja chuka hai.",
             "mr": "Hi nond aadhi radda kinva badalali aahe.",
@@ -91,6 +101,11 @@ def localized_error(code: str, lang: AppLanguage = "hi") -> dict[str, str]:
             "hi": "Ek se zyada grahak mile. Sahi grahak chunein.",
             "mr": "Ekahun adhik grahak sapadle. Yogya grahak nivda.",
             "en": "Multiple matching customers found. Please select one.",
+        },
+        "ambiguous_target_transaction": {
+            "hi": "Ek se zyada entries mili hain. Sahi transaction chunein.",
+            "mr": "Ekahun adhik nondi sapadlya. Yogya nond nivda.",
+            "en": "Multiple matching transactions found. Please select the exact entry.",
         },
     }
     bucket = messages.get(code, messages["invalid_input"])
@@ -113,8 +128,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Bolta Bazaar API",
-    version="0.2.0",
-    description="Voice-first digital munshi backend (Day 2 Ledger)",
+    version="0.2.1",
+    description="Voice-first digital munshi backend (Day 2.1 Reliability)",
     lifespan=lifespan,
 )
 
@@ -231,8 +246,17 @@ async def parse_voice(payload: VoiceParseRequest):
     extraction, parser_mode = await parse_voice_transcript(transcript, payload.language_hint)
 
     # Always prefer deterministic Python normalization for colloquial amounts when present
-    amount_paise = normalize_amount_paise(transcript)
-    if amount_paise is None and extraction.amount is not None and extraction.amount > 0:
+    if extraction.intent in {"MIXED_TRANSACTION", "UNKNOWN"} or (
+        extraction.needs_clarification and extraction.amount is None
+    ):
+        amount_paise = None
+    elif extraction.intent == "CORRECTION":
+        _, new_paise = extract_correction_amounts(transcript)
+        amount_paise = new_paise
+    else:
+        amount_paise = normalize_amount_paise(transcript)
+
+    if amount_paise is None and not extraction.needs_clarification and extraction.amount is not None and extraction.amount > 0:
         amount_paise = rupees_to_paise(extraction.amount)
 
     normalized_name = (
@@ -250,14 +274,20 @@ async def parse_voice(payload: VoiceParseRequest):
     disambiguation_required = False
     customer_candidates: list[CustomerCandidate] = []
     matched_customer: Optional[CustomerCandidate] = None
-    target_transaction = None
+    target_disambiguation_required = False
+    target_candidates: list[TargetTransactionPreview] = []
+    target_transaction: Optional[TargetTransactionPreview] = None
     balance_query_result: Optional[CustomerCandidate] = None
 
     db_ok, _ = check_db_health()
     if db_ok and not extraction.needs_clarification:
         try:
             with get_connection() as conn:
-                if extraction.customer_name:
+                if payload.selected_customer_id is not None:
+                    chosen = get_customer_by_id(conn, payload.selected_customer_id)
+                    if chosen:
+                        matched_customer = _to_candidate(chosen)
+                elif extraction.customer_name:
                     all_customers = list_customers_with_balances(conn)
                     status_match, candidates = resolve_customer_match(
                         extraction.customer_name, all_customers
@@ -285,14 +315,34 @@ async def parse_voice(payload: VoiceParseRequest):
                     elif extraction.customer_name:
                         readback_text = localized_error("customer_not_found", lang)["message"]
 
-                if extraction.intent in {"CORRECTION", "UNDO"}:
-                    target_cid = matched_customer.id if matched_customer else None
-                    target_transaction = get_last_active_transaction(conn, target_cid)
-                    if target_transaction is None:
+                if extraction.intent in {"CORRECTION", "UNDO"} and not disambiguation_required:
+                    if extraction.customer_name and matched_customer is None:
                         requires_confirmation = False
-                        readback_text = localized_error("no_active_transaction", lang)["message"]
+                        readback_text = localized_error("customer_not_found", lang)["message"]
+                    else:
+                        target_cid = matched_customer.id if matched_customer else None
+                        resolved_target, resolved_candidates = resolve_target_preview(
+                            conn, extraction.intent, transcript, target_cid
+                        )
+                        if resolved_target is not None:
+                            target_transaction = resolved_target
+                        elif resolved_candidates:
+                            target_disambiguation_required = True
+                            target_candidates = resolved_candidates
+                            requires_confirmation = False
+                            readback_text = build_target_disambiguation_readback(
+                                extraction.language_detected
+                            )
+                        else:
+                            requires_confirmation = False
+                            old_paise, _ = extract_correction_amounts(transcript)
+                            err_code = (
+                                "matching_transaction_not_found"
+                                if extraction.intent == "CORRECTION" and old_paise is not None
+                                else "no_active_transaction"
+                            )
+                            readback_text = localized_error(err_code, lang)["message"]
         except Exception:
-            # Keep parse safe and non-blocking even if DB lookup has a transient error
             pass
 
     return VoiceDraftResponse(
@@ -305,6 +355,8 @@ async def parse_voice(payload: VoiceParseRequest):
         disambiguation_required=disambiguation_required,
         customer_candidates=customer_candidates,
         matched_customer=matched_customer,
+        target_disambiguation_required=target_disambiguation_required,
+        target_candidates=target_candidates,
         target_transaction=target_transaction,
         balance_query_result=balance_query_result,
         readback_text=readback_text,
@@ -329,6 +381,14 @@ def confirm_transaction_endpoint(payload: ConfirmTransactionRequest):
             content={
                 "error": localized_error("ambiguous_customer", lang),
                 "candidates": [_to_candidate(c).model_dump() for c in exc.candidates],
+            },
+        )
+    except AmbiguousTargetTransactionError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": localized_error("ambiguous_target_transaction", lang),
+                "target_candidates": [c.model_dump() for c in exc.candidates],
             },
         )
     except LedgerBusinessError as exc:
@@ -383,12 +443,12 @@ def customer_history(customer_id: UUID):
 
 
 @app.get("/api/transactions/last", response_model=LastTransactionResponse)
-def last_transaction():
+def last_transaction(customer_id: Optional[UUID] = Query(default=None)):
     """Return the latest non-voided transaction for correction/undo verification."""
     db_ok, _ = check_db_health()
     if not db_ok:
         return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
 
     with get_connection() as conn:
-        tx = get_last_active_transaction(conn)
+        tx = get_last_active_transaction(conn, customer_id=customer_id)
     return LastTransactionResponse(transaction=tx)

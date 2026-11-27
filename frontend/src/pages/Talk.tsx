@@ -10,6 +10,7 @@ import {
   ConfirmTransactionResponse,
   CustomerCandidate,
   parseVoiceTranscript,
+  TargetTransactionPreview,
   VoiceDraftResponse,
 } from "../services/api";
 import {
@@ -19,11 +20,39 @@ import {
   speakText,
   SpeechSessionHandle,
   startBrowserSpeechRecognition,
+  stopSpeaking,
 } from "../services/voice";
 
 interface TalkProps {
   language: AppLanguage;
   strings: UIStrings;
+}
+
+function buildLocalizedConfirmReadback(
+  lang: AppLanguage,
+  name: string,
+  formattedAmount: string,
+  txType: string | null,
+  intent: string
+): string {
+  if (intent === "UNDO") {
+    if (lang === "en") return `Remove ${name}'s transaction. Is this right?`;
+    if (lang === "mr") return `${name} yanchi nond radda karaychi aahe. Barobar aahe ka?`;
+    return `${name} ka transaction hatana hai. Sahi hai?`;
+  }
+  if (intent === "CORRECTION") {
+    if (lang === "en") return `Update ${name}'s entry to ${formattedAmount}. Is this right?`;
+    if (lang === "mr") return `${name} chi nond badlun ${formattedAmount} karaychi. Barobar aahe ka?`;
+    return `${name} ki entry badal kar ${formattedAmount} karna hai. Sahi hai?`;
+  }
+  if (txType === "PAYMENT_RECEIVED") {
+    if (lang === "en") return `${name}, ${formattedAmount} payment received. Is this right?`;
+    if (lang === "mr") return `${name}, ${formattedAmount} jama. Barobar aahe ka?`;
+    return `${name}, ${formattedAmount} jama. Sahi hai?`;
+  }
+  if (lang === "en") return `${name}, ${formattedAmount} credit. Is this right?`;
+  if (lang === "mr") return `${name}, ${formattedAmount} udhar. Barobar aahe ka?`;
+  return `${name}, ${formattedAmount} udhaar. Sahi hai?`;
 }
 
 export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
@@ -35,18 +64,22 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
   const [transcript, setTranscript] = useState("");
   const [draft, setDraft] = useState<VoiceDraftResponse | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerCandidate | null>(null);
+  const [selectedTarget, setSelectedTarget] = useState<TargetTransactionPreview | null>(null);
   const [savedResult, setSavedResult] = useState<ConfirmTransactionResponse | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const mainSessionRef = useRef<SpeechSessionHandle | null>(null);
   const confirmSessionRef = useRef<SpeechSessionHandle | null>(null);
+  const parseGenerationRef = useRef(0);
   const micSupported = isBrowserSpeechSupported();
 
   useEffect(() => {
     return () => {
+      parseGenerationRef.current += 1;
       mainSessionRef.current?.stop();
       confirmSessionRef.current?.stop();
+      stopSpeaking();
     };
   }, []);
 
@@ -59,9 +92,11 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
   function startVoiceConfirmListener(
     activeDraft: VoiceDraftResponse,
     activeRawTranscript: string,
-    chosenCustomer: CustomerCandidate | null
+    chosenCustomer: CustomerCandidate | null,
+    chosenTarget: TargetTransactionPreview | null,
+    expectedGen: number
   ) {
-    if (!micSupported) return;
+    if (!micSupported || parseGenerationRef.current !== expectedGen) return;
     stopConfirmListener();
     setIsVoiceConfirmListening(true);
 
@@ -70,9 +105,10 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       onInterim: () => {},
       onFinal: (spokenReply) => {
         setIsVoiceConfirmListening(false);
+        if (parseGenerationRef.current !== expectedGen) return;
         const decision = interpretVoiceConfirmation(spokenReply);
         if (decision === "confirm") {
-          void handleConfirm(activeDraft, activeRawTranscript, chosenCustomer);
+          void handleConfirm(activeDraft, activeRawTranscript, chosenCustomer, chosenTarget);
         } else if (decision === "reject") {
           handleReject();
         }
@@ -86,49 +122,66 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     });
   }
 
-  async function submitTranscript(text: string) {
+  async function submitTranscript(text: string, chosenCustomerId?: string | null) {
     const cleaned = text.trim();
     if (!cleaned) return;
 
+    const gen = ++parseGenerationRef.current;
     stopConfirmListener();
+    stopSpeaking();
     setTranscript(cleaned);
     setErrorMessage(null);
     setStatusMessage(null);
     setSavedResult(null);
-    setSelectedCustomer(null);
+    if (!chosenCustomerId) {
+      setSelectedCustomer(null);
+    }
+    setSelectedTarget(null);
     setIsProcessing(true);
 
     try {
-      const result = await parseVoiceTranscript(cleaned, language);
+      const result = await parseVoiceTranscript(cleaned, language, chosenCustomerId);
+      if (parseGenerationRef.current !== gen) return;
+
       setDraft(result);
-
       const canListenConfirm =
-        result.requires_confirmation && !result.disambiguation_required && micSupported;
+        result.requires_confirmation &&
+        !result.disambiguation_required &&
+        !result.target_disambiguation_required &&
+        micSupported;
 
+      const effectiveCustomer = result.matched_customer || selectedCustomer;
       speakText(result.readback_text, result.extraction.language_detected, () => {
-        if (canListenConfirm) {
-          startVoiceConfirmListener(result, cleaned, null);
+        if (canListenConfirm && parseGenerationRef.current === gen) {
+          startVoiceConfirmListener(result, cleaned, effectiveCustomer, result.target_transaction, gen);
         }
       });
     } catch (err) {
+      if (parseGenerationRef.current !== gen) return;
       if (err instanceof ApiRequestError) {
         setErrorMessage(err.message);
       } else {
         setErrorMessage(strings.networkError);
       }
     } finally {
-      setIsProcessing(false);
+      if (parseGenerationRef.current === gen) {
+        setIsProcessing(false);
+      }
     }
   }
 
   async function handleConfirm(
     activeDraft: VoiceDraftResponse | null = draft,
     rawText: string = transcript,
-    chosenCustomer: CustomerCandidate | null = selectedCustomer
+    chosenCustomer: CustomerCandidate | null = selectedCustomer,
+    chosenTarget: TargetTransactionPreview | null = selectedTarget
   ) {
     if (!activeDraft || isSaving) return;
 
+    parseGenerationRef.current += 1;
     stopConfirmListener();
+    stopSpeaking();
+
     const intent = activeDraft.extraction.intent;
     if (
       intent !== "CREDIT_GIVEN" &&
@@ -140,17 +193,17 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       return;
     }
 
+    const effectiveCustomer = chosenCustomer || activeDraft.matched_customer;
+    const effectiveTarget = chosenTarget || activeDraft.target_transaction;
+
     const payload: ConfirmTransactionPayload = {
       intent,
       raw_transcript: rawText,
       customer_name:
-        chosenCustomer?.name ||
-        activeDraft.matched_customer?.name ||
-        activeDraft.extraction.customer_name,
-      selected_customer_id:
-        chosenCustomer?.id || activeDraft.matched_customer?.id || null,
+        effectiveCustomer?.name || activeDraft.extraction.customer_name,
+      selected_customer_id: effectiveCustomer?.id || null,
       amount: activeDraft.extraction.amount,
-      target_transaction_id: activeDraft.target_transaction?.id || null,
+      target_transaction_id: effectiveTarget?.id || null,
       idempotency_key: activeDraft.draft_id,
       language,
     };
@@ -162,6 +215,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       const res = await confirmTransaction(payload);
       setDraft(null);
       setSelectedCustomer(null);
+      setSelectedTarget(null);
       setSavedResult(res);
       speakText(res.spoken_confirmation, language);
     } catch (err) {
@@ -170,6 +224,19 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
           ...activeDraft,
           disambiguation_required: true,
           customer_candidates: err.candidates,
+          requires_confirmation: false,
+          readback_text: err.message,
+        });
+        setErrorMessage(null);
+      } else if (
+        err instanceof ApiRequestError &&
+        err.status === 409 &&
+        err.targetCandidates?.length
+      ) {
+        setDraft({
+          ...activeDraft,
+          target_disambiguation_required: true,
+          target_candidates: err.targetCandidates,
           requires_confirmation: false,
           readback_text: err.message,
         });
@@ -185,18 +252,33 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
   }
 
   function handleReject() {
+    parseGenerationRef.current += 1;
     stopConfirmListener();
+    stopSpeaking();
     setDraft(null);
     setSelectedCustomer(null);
+    setSelectedTarget(null);
     setStatusMessage(strings.draftCleared);
   }
 
   function handleSelectCandidate(candidate: CustomerCandidate) {
     if (!draft) return;
     setSelectedCustomer(candidate);
-    const updatedReadback = `${candidate.name}, ${draft.formatted_amount || ""} ${
-      draft.extraction.transaction_type === "PAYMENT_RECEIVED" ? "jama" : "udhaar"
-    }. Sahi hai?`;
+
+    // For CORRECTION / UNDO, re-query read-only parse scoped to the selected customer
+    if (draft.extraction.intent === "CORRECTION" || draft.extraction.intent === "UNDO") {
+      void submitTranscript(transcript, candidate.id);
+      return;
+    }
+
+    const gen = ++parseGenerationRef.current;
+    const updatedReadback = buildLocalizedConfirmReadback(
+      language,
+      candidate.name,
+      draft.formatted_amount || "",
+      draft.extraction.transaction_type,
+      draft.extraction.intent
+    );
     const updatedDraft: VoiceDraftResponse = {
       ...draft,
       disambiguation_required: false,
@@ -205,15 +287,45 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     };
     setDraft(updatedDraft);
 
-    speakText(updatedReadback, draft.extraction.language_detected, () => {
-      if (micSupported) {
-        startVoiceConfirmListener(updatedDraft, transcript, candidate);
+    speakText(updatedReadback, language, () => {
+      if (micSupported && parseGenerationRef.current === gen) {
+        startVoiceConfirmListener(updatedDraft, transcript, candidate, selectedTarget, gen);
+      }
+    });
+  }
+
+  function handleSelectTarget(target: TargetTransactionPreview) {
+    if (!draft) return;
+    const gen = ++parseGenerationRef.current;
+    setSelectedTarget(target);
+    const updatedReadback = buildLocalizedConfirmReadback(
+      language,
+      target.customer_name || selectedCustomer?.name || "",
+      draft.formatted_amount || target.formatted_amount,
+      draft.extraction.transaction_type,
+      draft.extraction.intent
+    );
+    const updatedDraft: VoiceDraftResponse = {
+      ...draft,
+      target_disambiguation_required: false,
+      target_transaction: target,
+      requires_confirmation: true,
+      readback_text: updatedReadback,
+    };
+    setDraft(updatedDraft);
+
+    speakText(updatedReadback, language, () => {
+      if (micSupported && parseGenerationRef.current === gen) {
+        startVoiceConfirmListener(updatedDraft, transcript, selectedCustomer, target, gen);
       }
     });
   }
 
   function handleMicClick() {
+    parseGenerationRef.current += 1;
     stopConfirmListener();
+    stopSpeaking();
+
     if (isListening) {
       mainSessionRef.current?.stop();
       setIsListening(false);
@@ -230,6 +342,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     setSavedResult(null);
     setDraft(null);
     setSelectedCustomer(null);
+    setSelectedTarget(null);
     setIsListening(true);
 
     mainSessionRef.current = startBrowserSpeechRecognition({
@@ -337,9 +450,17 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
           isSaving={isSaving}
           isVoiceConfirmListening={isVoiceConfirmListening}
           selectedCustomer={selectedCustomer}
+          selectedTarget={selectedTarget}
           onSelectCandidate={handleSelectCandidate}
+          onSelectTarget={handleSelectTarget}
           onStartVoiceConfirm={() =>
-            startVoiceConfirmListener(draft, transcript, selectedCustomer)
+            startVoiceConfirmListener(
+              draft,
+              transcript,
+              selectedCustomer,
+              selectedTarget,
+              parseGenerationRef.current
+            )
           }
           onConfirm={() => void handleConfirm()}
           onReject={handleReject}

@@ -85,6 +85,10 @@ class FakeCursor:
             self._results = rows
             return
 
+        if q.startswith("SELECT pg_advisory_xact_lock"):
+            self._results = [{"pg_advisory_xact_lock": None}]
+            return
+
         if q.startswith("SELECT action, target_transaction_id, replacement_transaction_id FROM audit_logs"):
             key = params.get("key")
             self._results = [
@@ -107,11 +111,15 @@ class FakeCursor:
 
         if "FROM transactions t" in q and "WHERE t.voided_at IS NULL" in q:
             cid = params.get("customer_id")
+            amt = params.get("amount_paise")
+            limit = int(params.get("limit", 10))
             active = [t for t in self.db.transactions if t["voided_at"] is None]
             if cid is not None:
                 active = [t for t in active if str(t["customer_id"]) == str(cid)]
+            if amt is not None:
+                active = [t for t in active if int(t["amount_paise"]) == int(amt)]
             active.sort(key=lambda x: x["created_at"], reverse=True)
-            self._results = [self._join_tx(active[0])] if active else []
+            self._results = [self._join_tx(t) for t in active[:limit]]
             return
 
         if "FROM transactions t" in q and "WHERE t.id = %(id)s" in q:
@@ -147,6 +155,11 @@ class FakeCursor:
             return
 
         if q.startswith("INSERT INTO transactions"):
+            sup_id = params.get("supersedes_id")
+            if sup_id is not None:
+                for existing_tx in self.db.transactions:
+                    if str(existing_tx.get("supersedes_id")) == str(sup_id):
+                        raise RuntimeError("duplicate key value violates unique constraint idx_transactions_single_replacement")
             new_t = {
                 "id": uuid4(),
                 "customer_id": params.get("customer_id"),
@@ -155,7 +168,7 @@ class FakeCursor:
                 "raw_transcript": params["raw_transcript"],
                 "created_at": self.db.next_ts(),
                 "voided_at": None,
-                "supersedes_id": params.get("supersedes_id"),
+                "supersedes_id": sup_id,
                 "batch_id": None,
             }
             self.db.transactions.append(new_t)
@@ -164,10 +177,12 @@ class FakeCursor:
 
         if q.startswith("UPDATE transactions SET voided_at = NOW()"):
             tid = str(params["id"])
+            updated = []
             for t in self.db.transactions:
                 if str(t["id"]) == tid and t["voided_at"] is None:
                     t["voided_at"] = self.db.next_ts()
-            self._results = []
+                    updated.append({"id": t["id"]})
+            self._results = updated
             return
 
         if q.startswith("INSERT INTO audit_logs"):
@@ -569,6 +584,216 @@ def test_atomic_rollback_on_failure_leaves_ledger_untouched():
 
     assert len(db.customers) == orig_customers
     assert len(db.transactions) == orig_txs
+
+
+def test_targeted_correction_customer_scoped_undo_and_double_void_rejection(monkeypatch):
+    db = _wire_fake_db(monkeypatch)
+    client = TestClient(main.app)
+
+    # Create Gupta ₹500 credit, then Verma ₹300 payment (Verma is globally newer!)
+    g_res = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CREDIT_GIVEN",
+            "raw_transcript": "Gupta ji ne 500 udhaar liye.",
+            "customer_name": "Gupta ji",
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    ).json()
+    v_res = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "PAYMENT_RECEIVED",
+            "raw_transcript": "Verma ji ne 300 rupaye diye.",
+            "customer_name": "Verma ji",
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    ).json()
+
+    # Mismatched correction amount (Verma had ₹300, not ₹999) must NOT modify Verma's ₹300
+    bad_corr = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CORRECTION",
+            "raw_transcript": "Verma ji ke 999 ko 50 kar do.",
+            "customer_name": "Verma ji",
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert bad_corr.status_code == 400
+    assert bad_corr.json()["error"]["code"] == "matching_transaction_not_found"
+
+    # Targeted correction on Verma's ₹300 payment -> ₹50, preserving Verma & PAYMENT_RECEIVED
+    p_corr = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Verma ji ke 300 ko 50 kar do."},
+    ).json()
+    assert p_corr["target_transaction"]["id"] == v_res["transaction_id"]
+    c_corr = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CORRECTION",
+            "raw_transcript": "Verma ji ke 300 ko 50 kar do.",
+            "customer_name": "Verma ji",
+            "selected_customer_id": v_res["customer_id"],
+            "target_transaction_id": p_corr["target_transaction"]["id"],
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert c_corr.status_code == 200
+    assert c_corr.json()["customer_id"] == v_res["customer_id"]
+    assert c_corr.json()["transaction_type"] == "PAYMENT_RECEIVED"
+    assert c_corr.json()["amount_paise"] == 5000
+
+    # Voided original Verma ₹300 cannot be corrected or undone again
+    re_void = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "UNDO",
+            "raw_transcript": "Ruko, pichla transaction hata do.",
+            "target_transaction_id": v_res["transaction_id"],
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert re_void.status_code == 400
+    assert re_void.json()["error"]["code"] == "already_voided"
+
+    # Customer-scoped undo: "Gupta ji ki last entry hata do." voids Gupta's ₹500, NOT Verma's ₹50
+    p_undo = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Gupta ji ki last entry hata do."},
+    ).json()
+    assert p_undo["target_transaction"]["id"] == g_res["transaction_id"]
+    c_undo = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "UNDO",
+            "raw_transcript": "Gupta ji ki last entry hata do.",
+            "customer_name": "Gupta ji",
+            "selected_customer_id": g_res["customer_id"],
+            "target_transaction_id": p_undo["target_transaction"]["id"],
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert c_undo.status_code == 200
+    assert c_undo.json()["voided_transaction_id"] == g_res["transaction_id"]
+    assert c_undo.json()["balance_paise"] == 0
+
+
+def test_ambiguous_target_transaction_requires_selection(monkeypatch):
+    db = _wire_fake_db(monkeypatch)
+    client = TestClient(main.app)
+
+    # Create two separate ₹500 credit entries for Gupta
+    tx1 = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CREDIT_GIVEN",
+            "raw_transcript": "Gupta ji ne 500 udhaar liye.",
+            "customer_name": "Gupta ji",
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    ).json()
+    tx2 = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CREDIT_GIVEN",
+            "raw_transcript": "Gupta ji ne 500 udhaar liye.",
+            "customer_name": "Gupta ji",
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    ).json()
+
+    parsed = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Gupta ji ke 500 ko 50 kar do."},
+    ).json()
+    assert parsed["target_disambiguation_required"] is True
+    assert parsed["requires_confirmation"] is False
+    assert len(parsed["target_candidates"]) == 2
+
+    # Confirming without target_transaction_id returns 409 instead of guessing
+    conflict = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CORRECTION",
+            "raw_transcript": "Gupta ji ke 500 ko 50 kar do.",
+            "selected_customer_id": tx1["customer_id"],
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert conflict.status_code == 409
+    assert len(conflict.json()["target_candidates"]) == 2
+
+    # Confirming with explicit target_transaction_id=tx1 succeeds cleanly
+    ok = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CORRECTION",
+            "raw_transcript": "Gupta ji ke 500 ko 50 kar do.",
+            "selected_customer_id": tx1["customer_id"],
+            "target_transaction_id": tx1["transaction_id"],
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert ok.status_code == 200
+    assert ok.json()["voided_transaction_id"] == tx1["transaction_id"]
+    assert ok.json()["balance_paise"] == 55000  # 500 (tx2) + 50 (corrected tx1)
+
+
+def test_idempotency_race_unique_violation_recovers_cleanly(monkeypatch):
+    import ledger as ledger_mod
+
+    db = InMemoryDB()
+    conn = FakeConnection(db)
+    idem = uuid4()
+
+    # Pre-save the winning concurrent transaction with the same idempotency_key
+    first = confirm_transaction(
+        conn,
+        ConfirmTransactionRequest(
+            intent="CREDIT_GIVEN",
+            raw_transcript="Verma ji ne 500 udhaar liye.",
+            customer_name="Verma ji",
+            idempotency_key=idem,
+        ),
+    )
+    assert first.status == "saved"
+
+    # Simulate a racing second request whose initial fast-path lookup missed before commit
+    orig_lookup = ledger_mod._lookup_audit_by_idempotency_key
+    calls = {"n": 0}
+
+    def racing_lookup(c, key):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None  # Simulate stale pre-commit snapshot
+        return orig_lookup(c, key)
+
+    monkeypatch.setattr(ledger_mod, "_lookup_audit_by_idempotency_key", racing_lookup)
+
+    second = confirm_transaction(
+        conn,
+        ConfirmTransactionRequest(
+            intent="CREDIT_GIVEN",
+            raw_transcript="Verma ji ne 500 udhaar liye.",
+            customer_name="Verma ji",
+            idempotency_key=idem,
+        ),
+    )
+    assert second.status == "duplicate_ignored"
+    assert second.transaction_id == first.transaction_id
+    assert len(db.transactions) == 1
 
 
 @pytest.mark.skipif(

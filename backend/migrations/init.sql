@@ -45,6 +45,10 @@ CREATE INDEX IF NOT EXISTS idx_transactions_batch_id
     ON transactions (batch_id)
     WHERE batch_id IS NOT NULL;
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_single_replacement
+    ON transactions (supersedes_id)
+    WHERE supersedes_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS audit_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     action TEXT NOT NULL CHECK (action IN ('CREATE', 'CORRECT', 'UNDO', 'CREATE_CUSTOMER')),
