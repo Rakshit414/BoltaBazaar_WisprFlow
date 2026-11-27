@@ -82,7 +82,7 @@ _BALANCE_RE = re.compile(
     re.IGNORECASE,
 )
 _SUMMARY_RE = re.compile(
-    r"\b(summary|aaj\s+ka\s+hisab|daily\s+report|आजचा\s+हिशोब)\b",
+    r"\b(summary|aaj\s+ka\s+hisab|aaj\s+ka\s+hisaab|today'?s?\s+summary|daily\s+report|aajcha\s+hishob|आज\s+का\s+हिसाब|आजचा\s+हिशोब)\b",
     re.IGNORECASE,
 )
 _PAYMENT_RE = re.compile(
@@ -457,6 +457,13 @@ def build_readback_text(extraction: LLMExtractionResult, amount_paise: Optional[
 
     if extraction.intent == "BALANCE_QUERY" and name:
         return f"{name} ka hisaab dekh rahe hain."
+
+    if extraction.intent == "DAILY_SUMMARY":
+        if extraction.language_detected == "en":
+            return "Checking today's summary."
+        if extraction.language_detected == "mr":
+            return "Aajcha hishob pahat aahe."
+        return "Aaj ka hisaab dekh rahe hain."
 
     return _clarification_prompt(extraction.language_detected, "repeat")
 

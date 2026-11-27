@@ -102,6 +102,23 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         </p>
       )}
 
+      {draft.daily_summary && (
+        <div className="mt-2 grid grid-cols-2 gap-2 text-sm font-bold">
+          <div className="rounded-xl bg-red-50 p-2 text-red-900">
+            {strings.creditGiven}: {draft.daily_summary.formatted_credit_given_today}
+          </div>
+          <div className="rounded-xl bg-emerald-50 p-2 text-emerald-900">
+            {strings.cashCollected}: {draft.daily_summary.formatted_payments_received_today}
+          </div>
+          <div className="rounded-xl bg-slate-100 p-2 text-slate-900">
+            {strings.transactionsTodayLabel}: {draft.daily_summary.transaction_count_today}
+          </div>
+          <div className="rounded-xl bg-slate-100 p-2 text-slate-900">
+            {strings.totalPending}: {draft.daily_summary.formatted_total_outstanding}
+          </div>
+        </div>
+      )}
+
       {formatted_amount && !draft.balance_query_result && (
         <p
           className={`mt-1 text-4xl font-black ${

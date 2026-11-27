@@ -63,7 +63,9 @@ export const App: React.FC = () => {
         {activeTab === "customers" && (
           <Customers language={language} strings={strings} />
         )}
-        {activeTab === "summary" && <Summary strings={strings} />}
+        {activeTab === "summary" && (
+          <Summary language={language} strings={strings} />
+        )}
       </main>
 
       <BottomNav

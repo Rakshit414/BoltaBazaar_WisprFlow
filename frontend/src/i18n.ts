@@ -50,6 +50,11 @@ export interface UIStrings {
   cashCollected: string;
   creditGiven: string;
   totalPending: string;
+  transactionsTodayLabel: string;
+  activeCustomersLabel: string;
+  speakSummaryLabel: string;
+  refreshLabel: string;
+  loadingLabel: string;
   parserLocalBadge: string;
   parserLlmBadge: string;
   draftCleared: string;
@@ -101,12 +106,17 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     transcriptLabel: "बोला गया:",
     noHistoryYet: "अभी कोई लेन-देन नहीं है।",
     summaryTitle: "आज का हिसाब",
-    summaryEmpty: "दैनिक हिसाब व स्टॉक ब्रीफिंग Day 3–4 में जुड़ेंगे। अभी नीचे सिर्फ प्लेसहोल्डर दिखाया गया है।",
+    summaryEmpty: "आज अभी तक कोई लेन-देन दर्ज नहीं हुआ है।",
     comingSoonLabel: "जल्द आ रहा है",
     dailySales: "कुल बिक्री",
-    cashCollected: "नकद आया",
-    creditGiven: "उधार दिया",
+    cashCollected: "आज जमा मिला",
+    creditGiven: "आज उधार दिया",
     totalPending: "कुल बकाया",
+    transactionsTodayLabel: "आज के लेन-देन",
+    activeCustomersLabel: "सक्रिय ग्राहक",
+    speakSummaryLabel: "बोलकर सुनें",
+    refreshLabel: "ताज़ा करें",
+    loadingLabel: "लोड हो रहा है...",
     parserLocalBadge: "लोकल मोड (बिना API Key)",
     parserLlmBadge: "AI मोड",
     draftCleared: "पर्चा हटा दिया गया। सुधारने के लिए फिर से बोलें।",
@@ -156,12 +166,17 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     transcriptLabel: "बोललेले:",
     noHistoryYet: "अद्याप व्यवहार नाहीत.",
     summaryTitle: "आजचा हिशोब",
-    summaryEmpty: "सविस्तर दैनंदिन सारांश Day 3–4 मध्ये जोडला जाईल. सध्या हे फक्त नियोजित विभाग आहेत.",
+    summaryEmpty: "आज अद्याप कोणताही व्यवहार नोंदवलेला नाही.",
     comingSoonLabel: "लवकरच येत आहे",
     dailySales: "एकूण विक्री",
-    cashCollected: "रोख जमा",
-    creditGiven: "उधार दिले",
+    cashCollected: "आज जमा झाले",
+    creditGiven: "आज उधार दिले",
     totalPending: "एकूण बाकी",
+    transactionsTodayLabel: "आजचे व्यवहार",
+    activeCustomersLabel: "सक्रिय ग्राहक",
+    speakSummaryLabel: "ऐका",
+    refreshLabel: "रिफ्रेश करा",
+    loadingLabel: "लोड होत आहे...",
     parserLocalBadge: "लोकल मोड (API Key शिवाय)",
     parserLlmBadge: "AI मोड",
     draftCleared: "तात्पुरती नोंद रद्द केली. पुन्हा बोला.",
@@ -211,12 +226,17 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     transcriptLabel: "Transcript:",
     noHistoryYet: "No transactions yet.",
     summaryTitle: "Today's Summary",
-    summaryEmpty: "Daily briefing and live totals will be enabled in Day 3–4. Placeholder cards below do not represent ledger figures.",
+    summaryEmpty: "No transactions recorded yet for this date.",
     comingSoonLabel: "Coming Soon",
     dailySales: "Daily Sales",
-    cashCollected: "Cash Collected",
-    creditGiven: "Credit Given",
-    totalPending: "Total Pending",
+    cashCollected: "Payments Received Today",
+    creditGiven: "Credit Given Today",
+    totalPending: "Total Outstanding",
+    transactionsTodayLabel: "Transactions Today",
+    activeCustomersLabel: "Active Customers",
+    speakSummaryLabel: "Speak Summary",
+    refreshLabel: "Refresh",
+    loadingLabel: "Loading...",
     parserLocalBadge: "Local Fallback Mode (No API Key)",
     parserLlmBadge: "AI Mode",
     draftCleared: "Draft discarded. Speak again to correct or record a new entry.",

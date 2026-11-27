@@ -101,6 +101,15 @@ class FakeCursor:
             self._results = [self._join_tx(t) for t in self.db.transactions if str(t["id"]) == str(tx_id)]
             return
 
+        if q.startswith("SELECT type, amount_paise, voided_at, created_at FROM transactions"):
+            start_dt = params["start_dt"]
+            end_dt = params["end_dt"]
+            self._results = [
+                t for t in self.db.transactions
+                if t["voided_at"] is None and start_dt <= t["created_at"] < end_dt
+            ]
+            return
+
         if q.startswith("SELECT type, amount_paise, voided_at FROM transactions"):
             cid = str(params["customer_id"])
             self._results = [
@@ -794,6 +803,109 @@ def test_idempotency_race_unique_violation_recovers_cleanly(monkeypatch):
     assert second.status == "duplicate_ignored"
     assert second.transaction_id == first.transaction_id
     assert len(db.transactions) == 1
+
+
+def test_daily_summary_ist_boundaries_voided_exclusion_and_voice_query(monkeypatch):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    db = _wire_fake_db(monkeypatch)
+    ist = ZoneInfo("Asia/Kolkata")
+    # Put one transaction just before IST midnight (2026-11-26 23:59 IST)
+    # and two transactions inside 2026-11-27 IST, plus one voided entry.
+    c_id = uuid4()
+    db.customers.append(
+        {
+            "id": c_id,
+            "name": "Sharma",
+            "normalized_name": "sharma",
+            "aliases": [],
+            "phone": None,
+            "created_at": datetime(2026, 11, 26, 18, 0, tzinfo=ist),
+        }
+    )
+    db.transactions.extend(
+        [
+            {
+                "id": uuid4(),
+                "customer_id": c_id,
+                "type": "CREDIT_GIVEN",
+                "amount_paise": 100000,  # Previous IST day (₹1,000)
+                "raw_transcript": "prev day",
+                "created_at": datetime(2026, 11, 26, 18, 29, tzinfo=timezone.utc),  # 23:59 IST on 26th
+                "voided_at": None,
+                "supersedes_id": None,
+                "batch_id": None,
+            },
+            {
+                "id": uuid4(),
+                "customer_id": c_id,
+                "type": "CREDIT_GIVEN",
+                "amount_paise": 50000,  # Today IST (2026-11-26 18:35 UTC = 2026-11-27 00:05 IST)
+                "raw_transcript": "today morning ist",
+                "created_at": datetime(2026, 11, 26, 18, 35, tzinfo=timezone.utc),
+                "voided_at": None,
+                "supersedes_id": None,
+                "batch_id": None,
+            },
+            {
+                "id": uuid4(),
+                "customer_id": c_id,
+                "type": "PAYMENT_RECEIVED",
+                "amount_paise": 20000,  # Today IST (₹200)
+                "raw_transcript": "today payment",
+                "created_at": datetime(2026, 11, 27, 10, 0, tzinfo=ist),
+                "voided_at": None,
+                "supersedes_id": None,
+                "batch_id": None,
+            },
+            {
+                "id": uuid4(),
+                "customer_id": c_id,
+                "type": "CREDIT_GIVEN",
+                "amount_paise": 99900,  # Voided today -> excluded
+                "raw_transcript": "voided today",
+                "created_at": datetime(2026, 11, 27, 11, 0, tzinfo=ist),
+                "voided_at": datetime(2026, 11, 27, 11, 5, tzinfo=ist),
+                "supersedes_id": None,
+                "batch_id": None,
+            },
+        ]
+    )
+
+    client = TestClient(main.app)
+    res = client.get("/api/summary/daily", params={"date": "2026-11-27", "language": "en"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["date"] == "2026-11-27"
+    assert body["timezone"] == "Asia/Kolkata"
+    assert body["credit_given_today_paise"] == 50000
+    assert body["payments_received_today_paise"] == 20000
+    assert body["transaction_count_today"] == 2
+    assert body["active_customers_count"] == 1
+    # Total outstanding across all days = 1000 + 500 - 200 = ₹1,300
+    assert body["total_outstanding_paise"] == 130000
+    assert body["formatted_total_outstanding"] == "₹1,300"
+
+    # Voice query "Aaj ka hisaab batao" (using monkeypatched IST date)
+    import ledger as ledger_mod
+
+    monkeypatch.setattr(
+        ledger_mod,
+        "get_ist_day_bounds",
+        lambda target_date=None: (
+            date(2026, 11, 27),
+            datetime(2026, 11, 27, 0, 0, tzinfo=ist),
+            datetime(2026, 11, 28, 0, 0, tzinfo=ist),
+        ),
+    )
+    v_res = client.post("/api/voice/parse", json={"transcript": "Aaj ka hisaab batao"})
+    assert v_res.status_code == 200
+    v_body = v_res.json()
+    assert v_body["extraction"]["intent"] == "DAILY_SUMMARY"
+    assert v_body["db_mutated"] is False
+    assert v_body["daily_summary"]["credit_given_today_paise"] == 50000
+    assert "₹500" in v_body["readback_text"]
 
 
 @pytest.mark.skipif(

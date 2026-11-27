@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable, Mapping, Optional
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from customers import (
     create_customer_record,
@@ -18,6 +20,7 @@ from schemas import (
     CustomerHistoryItem,
     CustomerHistoryResponse,
     CustomerSummary,
+    DailySummaryResponse,
     TargetTransactionPreview,
 )
 from utils import (
@@ -31,6 +34,7 @@ from utils import (
 CREDIT_GIVEN = "CREDIT_GIVEN"
 PAYMENT_RECEIVED = "PAYMENT_RECEIVED"
 CASH_SALE = "CASH_SALE"
+IST = ZoneInfo("Asia/Kolkata")
 
 
 class AmbiguousCustomerError(Exception):
@@ -76,6 +80,117 @@ def calculate_balance_paise(transactions: Iterable[Mapping[str, Any]]) -> int:
         else:
             raise ValueError(f"Unsupported transaction type: {tx_type!r}")
     return balance
+
+
+def get_ist_day_bounds(target_date: Optional[date] = None) -> tuple[date, datetime, datetime]:
+    """Return (ist_date, start_dt_ist, end_dt_ist) for Asia/Kolkata day boundaries."""
+    resolved_date = target_date or datetime.now(IST).date()
+    start_dt = datetime.combine(resolved_date, time.min, tzinfo=IST)
+    end_dt = start_dt + timedelta(days=1)
+    return resolved_date, start_dt, end_dt
+
+
+def calculate_daily_summary_from_rows(
+    day_transactions: Iterable[Mapping[str, Any]],
+    customers_with_balances: Iterable[Mapping[str, Any]],
+    target_date: date,
+    lang: AppLanguage = "hi",
+) -> DailySummaryResponse:
+    """Compute daily summary metrics in integer paise from active ledger rows."""
+    credit_paise = 0
+    payment_paise = 0
+    cash_paise = 0
+    tx_count = 0
+
+    for tx in day_transactions:
+        if tx.get("voided_at") is not None:
+            continue
+        amt = int(tx["amount_paise"])
+        if amt <= 0:
+            raise ValueError("Transaction amount_paise must be positive")
+        tx_type = tx["type"]
+        if tx_type == CREDIT_GIVEN:
+            credit_paise += amt
+        elif tx_type == PAYMENT_RECEIVED:
+            payment_paise += amt
+        elif tx_type == CASH_SALE:
+            cash_paise += amt
+        else:
+            raise ValueError(f"Unsupported transaction type: {tx_type!r}")
+        tx_count += 1
+
+    active_customers = 0
+    total_outstanding_paise = 0
+    for cust in customers_with_balances:
+        if int(cust.get("transaction_count", 0)) > 0:
+            active_customers += 1
+        bal = int(cust.get("balance_paise", 0))
+        if bal > 0:
+            total_outstanding_paise += bal
+
+    fmt_credit = format_inr_from_paise(credit_paise)
+    fmt_payment = format_inr_from_paise(payment_paise)
+    fmt_cash = format_inr_from_paise(cash_paise)
+    fmt_outstanding = format_inr_from_paise(total_outstanding_paise)
+
+    if lang == "en":
+        spoken = (
+            f"Today's summary: {tx_count} transactions. "
+            f"Credit given {fmt_credit}, payments received {fmt_payment}. "
+            f"Total pending across {active_customers} active customers is {fmt_outstanding}."
+        )
+    elif lang == "mr":
+        spoken = (
+            f"Aajcha hishob: {tx_count} nondi. "
+            f"Udhar dile {fmt_credit}, jama zale {fmt_payment}. "
+            f"{active_customers} sakriya grahakanchi ekun baki {fmt_outstanding} aahe."
+        )
+    else:
+        spoken = (
+            f"Aaj ka hisaab: {tx_count} len-den hue. "
+            f"Udhaar diya {fmt_credit}, jama aaya {fmt_payment}. "
+            f"{active_customers} grahakon ka kul baaki {fmt_outstanding} hai."
+        )
+
+    return DailySummaryResponse(
+        date=target_date.isoformat(),
+        timezone="Asia/Kolkata",
+        credit_given_today_paise=credit_paise,
+        formatted_credit_given_today=fmt_credit,
+        payments_received_today_paise=payment_paise,
+        formatted_payments_received_today=fmt_payment,
+        cash_sales_today_paise=cash_paise,
+        formatted_cash_sales_today=fmt_cash,
+        transaction_count_today=tx_count,
+        active_customers_count=active_customers,
+        total_outstanding_paise=total_outstanding_paise,
+        formatted_total_outstanding=fmt_outstanding,
+        spoken_summary=spoken,
+    )
+
+
+def get_daily_summary(
+    conn: Any,
+    target_date: Optional[date] = None,
+    lang: AppLanguage = "hi",
+) -> DailySummaryResponse:
+    """Query active transactions for an IST calendar day and compute summary totals."""
+    resolved_date, start_dt, end_dt = get_ist_day_bounds(target_date)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT type, amount_paise, voided_at, created_at
+            FROM transactions
+            WHERE voided_at IS NULL
+              AND created_at >= %(start_dt)s
+              AND created_at < %(end_dt)s;
+            """,
+            {"start_dt": start_dt, "end_dt": end_dt},
+        )
+        day_rows = cur.fetchall()
+
+    customers = list_customers_with_balances(conn)
+    return calculate_daily_summary_from_rows(day_rows, customers, resolved_date, lang=lang)
 
 
 def preview_balance_after_paise(

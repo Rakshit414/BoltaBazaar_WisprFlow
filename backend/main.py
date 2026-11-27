@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import os
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -19,6 +20,7 @@ from ledger import (
     LedgerBusinessError,
     confirm_transaction,
     get_customer_history,
+    get_daily_summary,
     get_last_active_transaction,
     resolve_target_preview,
 )
@@ -29,6 +31,7 @@ from schemas import (
     CustomerCandidate,
     CustomerHistoryResponse,
     CustomerSummary,
+    DailySummaryResponse,
     LastTransactionResponse,
     SettingsResponse,
     SettingsUpdateRequest,
@@ -285,12 +288,21 @@ async def parse_voice(payload: VoiceParseRequest):
     target_candidates: list[TargetTransactionPreview] = []
     target_transaction: Optional[TargetTransactionPreview] = None
     balance_query_result: Optional[CustomerCandidate] = None
+    daily_summary: Optional[DailySummaryResponse] = None
 
     db_ok, _ = check_db_health()
     if db_ok and not extraction.needs_clarification:
         try:
             with get_connection() as conn:
-                if payload.selected_customer_id is not None:
+                if extraction.intent == "DAILY_SUMMARY":
+                    summary_lang: AppLanguage = (
+                        extraction.language_detected
+                        if extraction.language_detected in {"hi", "mr", "en"}
+                        else lang
+                    )
+                    daily_summary = get_daily_summary(conn, lang=summary_lang)
+                    readback_text = daily_summary.spoken_summary
+                elif payload.selected_customer_id is not None:
                     chosen = get_customer_by_id(conn, payload.selected_customer_id)
                     if chosen:
                         matched_customer = _to_candidate(chosen)
@@ -366,6 +378,7 @@ async def parse_voice(payload: VoiceParseRequest):
         target_candidates=target_candidates,
         target_transaction=target_transaction,
         balance_query_result=balance_query_result,
+        daily_summary=daily_summary,
         readback_text=readback_text,
         db_mutated=False,
     )
@@ -463,3 +476,18 @@ def last_transaction(customer_id: Optional[UUID] = Query(default=None)):
     with get_connection() as conn:
         tx = get_last_active_transaction(conn, customer_id=customer_id)
     return LastTransactionResponse(transaction=tx)
+
+
+@app.get("/api/summary/daily", response_model=DailySummaryResponse)
+def daily_summary(
+    date_str: Optional[date] = Query(default=None, alias="date"),
+    language: AppLanguage = Query(default="hi"),
+):
+    """Return real daily totals computed in integer paise using Asia/Kolkata boundaries."""
+    db_ok, _ = check_db_health()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", language)})
+    ensure_schema_initialized()
+
+    with get_connection() as conn:
+        return get_daily_summary(conn, target_date=date_str, lang=language)

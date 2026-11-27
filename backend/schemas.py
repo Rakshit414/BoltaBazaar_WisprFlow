@@ -82,6 +82,24 @@ class TargetTransactionPreview(BaseModel):
     created_at: str
 
 
+class DailySummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: str
+    timezone: str = "Asia/Kolkata"
+    credit_given_today_paise: int
+    formatted_credit_given_today: str
+    payments_received_today_paise: int
+    formatted_payments_received_today: str
+    cash_sales_today_paise: int
+    formatted_cash_sales_today: str
+    transaction_count_today: int
+    active_customers_count: int
+    total_outstanding_paise: int
+    formatted_total_outstanding: str
+    spoken_summary: str
+
+
 class VoiceParseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -107,6 +125,7 @@ class VoiceDraftResponse(BaseModel):
     target_candidates: list[TargetTransactionPreview] = Field(default_factory=list)
     target_transaction: Optional[TargetTransactionPreview] = None
     balance_query_result: Optional[CustomerCandidate] = None
+    daily_summary: Optional[DailySummaryResponse] = None
     readback_text: str
     db_mutated: Literal[False] = False
 

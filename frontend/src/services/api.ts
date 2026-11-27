@@ -33,6 +33,22 @@ export interface TargetTransactionPreview {
   created_at: string;
 }
 
+export interface DailySummaryResponse {
+  date: string;
+  timezone: string;
+  credit_given_today_paise: number;
+  formatted_credit_given_today: string;
+  payments_received_today_paise: number;
+  formatted_payments_received_today: string;
+  cash_sales_today_paise: number;
+  formatted_cash_sales_today: string;
+  transaction_count_today: number;
+  active_customers_count: number;
+  total_outstanding_paise: number;
+  formatted_total_outstanding: string;
+  spoken_summary: string;
+}
+
 export interface VoiceDraftResponse {
   draft_id: string;
   parser_mode: "gemini" | "groq" | "local_fallback";
@@ -48,6 +64,7 @@ export interface VoiceDraftResponse {
   target_candidates: TargetTransactionPreview[];
   target_transaction: TargetTransactionPreview | null;
   balance_query_result: CustomerCandidate | null;
+  daily_summary: DailySummaryResponse | null;
   readback_text: string;
   db_mutated: false;
 }
@@ -218,6 +235,19 @@ export async function fetchCustomerHistory(customerId: string): Promise<Customer
   const res = await fetch(`${API_BASE}/api/customers/${encodeURIComponent(customerId)}/history`);
   if (!res.ok) {
     throw await parseErrorResponse(res, "Could not load customer history");
+  }
+  return res.json();
+}
+
+export async function fetchDailySummary(
+  language: AppLanguage,
+  date?: string
+): Promise<DailySummaryResponse> {
+  const params = new URLSearchParams({ language });
+  if (date) params.set("date", date);
+  const res = await fetch(`${API_BASE}/api/summary/daily?${params.toString()}`);
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Could not load daily summary");
   }
   return res.json();
 }
