@@ -60,6 +60,19 @@ export interface MixedActionConfirmInput {
   amount: number;
 }
 
+export interface ReminderDraftResponse {
+  customer_id: string;
+  customer_name: string;
+  balance_paise: number;
+  formatted_balance: string;
+  phone: string | null;
+  phone_valid: boolean;
+  has_pending_balance: boolean;
+  message: string;
+  whatsapp_url: string | null;
+  status_reason: string | null;
+}
+
 export interface VoiceDraftResponse {
   draft_id: string;
   parser_mode: "gemini" | "groq" | "local_fallback";
@@ -77,6 +90,7 @@ export interface VoiceDraftResponse {
   balance_query_result: CustomerCandidate | null;
   daily_summary: DailySummaryResponse | null;
   mixed_actions: MixedActionPreview[];
+  reminder_draft: ReminderDraftResponse | null;
   readback_text: string;
   db_mutated: false;
 }
@@ -114,6 +128,7 @@ export interface ConfirmTransactionResponse {
 export interface CustomerSummary {
   id: string;
   name: string;
+  phone?: string | null;
   balance_paise: number;
   formatted_balance: string;
   transaction_count: number;
@@ -263,6 +278,39 @@ export async function fetchDailySummary(
   const res = await fetch(`${API_BASE}/api/summary/daily?${params.toString()}`);
   if (!res.ok) {
     throw await parseErrorResponse(res, "Could not load daily summary");
+  }
+  return res.json();
+}
+
+export async function updateCustomerPhone(
+  customerId: string,
+  phone: string
+): Promise<CustomerSummary> {
+  const res = await fetch(
+    `${API_BASE}/api/customers/${encodeURIComponent(customerId)}/phone`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone }),
+    }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Invalid phone number");
+  }
+  return res.json();
+}
+
+export async function createCustomerReminder(
+  customerId: string,
+  language: AppLanguage
+): Promise<ReminderDraftResponse> {
+  const params = new URLSearchParams({ language });
+  const res = await fetch(
+    `${API_BASE}/api/customers/${encodeURIComponent(customerId)}/reminder?${params.toString()}`,
+    { method: "POST" }
+  );
+  if (!res.ok) {
+    throw await parseErrorResponse(res, "Could not prepare reminder");
   }
   return res.json();
 }

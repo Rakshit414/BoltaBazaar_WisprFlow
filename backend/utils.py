@@ -6,6 +6,7 @@ import math
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Optional
+from urllib.parse import quote
 
 HONORIFICS = {
     "ji",
@@ -329,3 +330,58 @@ def normalize_customer_name(name: str) -> str:
     tokens = [tok for tok in cleaned.strip().split() if tok]
     filtered = [tok.lower() for tok in tokens if tok.lower() not in HONORIFICS]
     return " ".join(filtered).strip()
+
+
+def normalize_whatsapp_phone(phone: Optional[str]) -> Optional[str]:
+    """Validate and normalize a phone number for wa.me click-to-chat links (digits only).
+
+    Supports 10-digit Indian mobile numbers (6-9xxxxxxxxx -> 91...) and +/00 international E.164.
+    Returns None for missing, non-numeric, or invalid phone numbers.
+    """
+    if not phone:
+        return None
+    raw = phone.strip()
+    if not raw or re.search(r"[A-Za-z]", raw):
+        return None
+    digits = re.sub(r"[\s\-\(\)\+]", "", raw)
+    if not digits.isdigit():
+        return None
+    if len(set(digits)) == 1:
+        return None
+    if len(digits) == 10 and digits[0] in {"6", "7", "8", "9"}:
+        return "91" + digits
+    if len(digits) == 11 and digits.startswith("0") and digits[1] in {"6", "7", "8", "9"}:
+        return "91" + digits[1:]
+    if len(digits) == 12 and digits.startswith("91") and digits[2] in {"6", "7", "8", "9"}:
+        return digits
+    if raw.startswith("+") and 10 <= len(digits) <= 15:
+        return digits
+    return None
+
+
+def build_whatsapp_reminder_message(
+    customer_name: str,
+    balance_paise: int,
+    lang: str = "hi",
+) -> str:
+    """Generate a polite payment reminder message in Hindi, Marathi, or English."""
+    formatted = format_inr_from_paise(balance_paise)
+    if lang == "en":
+        return (
+            f"Hello {customer_name}, a polite reminder that your pending khata balance is "
+            f"{formatted}. Please pay at your convenience. Thank you!"
+        )
+    if lang == "mr":
+        return (
+            f"Namaskar {customer_name}, tumchi {formatted} rakkam khatyat baki aahe. "
+            f"Krupaya soyinusar jama karavi. Dhanyavaad!"
+        )
+    return (
+        f"Namaste {customer_name} ji, aapka {formatted} udhaar baaki hai. "
+        f"Kripya suvidha anusar jama kar dein. Dhanyavaad!"
+    )
+
+
+def build_whatsapp_url(normalized_phone: str, message: str) -> str:
+    """Construct a properly percent-encoded WhatsApp click-to-chat URL."""
+    return f"https://wa.me/{normalized_phone}?text={quote(message, safe='')}"

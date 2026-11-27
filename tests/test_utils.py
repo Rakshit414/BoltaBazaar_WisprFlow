@@ -6,10 +6,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 import pytest
 
 from utils import (
+    build_whatsapp_reminder_message,
+    build_whatsapp_url,
     extract_correction_amounts,
     format_inr_from_paise,
     normalize_amount_paise,
     normalize_customer_name,
+    normalize_whatsapp_phone,
     rupees_to_paise,
 )
 
@@ -65,3 +68,25 @@ def test_customer_name_normalization_strips_honorifics():
     assert normalize_customer_name("Patil Kaka") == "patil"
     assert normalize_customer_name("Sunita Tai") == "sunita"
     assert normalize_customer_name("Gupta Bhai") == "gupta"
+
+
+def test_whatsapp_phone_normalization_and_url_encoding():
+    assert normalize_whatsapp_phone("98765 43210") == "919876543210"
+    assert normalize_whatsapp_phone("09876543210") == "919876543210"
+    assert normalize_whatsapp_phone("+91 98765-43210") == "919876543210"
+    assert normalize_whatsapp_phone(None) is None
+    assert normalize_whatsapp_phone("12345") is None
+    assert normalize_whatsapp_phone("0000000000") is None
+    assert normalize_whatsapp_phone("abc9876543") is None
+
+    msg_hi = build_whatsapp_reminder_message("Sharma", 50000, "hi")
+    msg_mr = build_whatsapp_reminder_message("Sharma", 50000, "mr")
+    msg_en = build_whatsapp_reminder_message("Sharma", 50000, "en")
+    assert "Sharma" in msg_hi and "₹500" in msg_hi
+    assert "Sharma" in msg_mr and "₹500" in msg_mr
+    assert "Sharma" in msg_en and "₹500" in msg_en
+
+    url = build_whatsapp_url("919876543210", msg_hi)
+    assert url.startswith("https://wa.me/919876543210?text=")
+    assert " " not in url
+    assert "%E2%82%B9500" in url

@@ -388,6 +388,7 @@ def get_customer_history(conn: Any, customer_id: UUID) -> Optional[CustomerHisto
     customer_summary = CustomerSummary(
         id=summary_dict["id"],
         name=summary_dict["name"],
+        phone=summary_dict.get("phone"),
         balance_paise=summary_dict["balance_paise"],
         formatted_balance=summary_dict["formatted_balance"],
         transaction_count=summary_dict["transaction_count"],

@@ -12,7 +12,12 @@ from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from customers import get_customer_by_id, list_customers_with_balances, resolve_customer_match
+from customers import (
+    get_customer_by_id,
+    list_customers_with_balances,
+    resolve_customer_match,
+    update_customer_phone,
+)
 from database import check_db_health, ensure_schema_initialized, get_connection, init_schema
 from ledger import (
     AmbiguousCustomerError,
@@ -30,10 +35,12 @@ from schemas import (
     ConfirmTransactionResponse,
     CustomerCandidate,
     CustomerHistoryResponse,
+    CustomerPhoneUpdateRequest,
     CustomerSummary,
     DailySummaryResponse,
     LastTransactionResponse,
     MixedActionPreview,
+    ReminderDraftResponse,
     SettingsResponse,
     SettingsUpdateRequest,
     TargetTransactionPreview,
@@ -41,10 +48,13 @@ from schemas import (
     VoiceParseRequest,
 )
 from utils import (
+    build_whatsapp_reminder_message,
+    build_whatsapp_url,
     extract_correction_amounts,
     format_inr_from_paise,
     normalize_amount_paise,
     normalize_customer_name,
+    normalize_whatsapp_phone,
     rupees_to_paise,
 )
 from voice import (
@@ -117,6 +127,11 @@ def localized_error(code: str, lang: AppLanguage = "hi") -> dict[str, str]:
             "mr": "Donhi vyavahar spashṭa nahit. Krupaya rakkam punha bola.",
             "en": "Both transaction amounts and types must be clear. Please repeat.",
         },
+        "invalid_phone": {
+            "hi": "Mobile number sahi nahi hai. Kripya 10 ankon ka valid number daalein.",
+            "mr": "Mobile number yogya nahi. Krupaya 10 anki valid number taka.",
+            "en": "Phone number is invalid. Please enter a valid 10-digit mobile number.",
+        },
     }
     bucket = messages.get(code, messages["invalid_input"])
     return {
@@ -173,6 +188,50 @@ def _to_candidate(row: dict) -> CustomerCandidate:
         name=row["name"],
         balance_paise=bal,
         formatted_balance=format_inr_from_paise(bal),
+    )
+
+
+def _build_reminder_draft(customer_row: dict, lang: AppLanguage) -> ReminderDraftResponse:
+    bal = int(customer_row["balance_paise"])
+    fmt_bal = format_inr_from_paise(bal)
+    raw_phone = customer_row.get("phone")
+    norm_phone = normalize_whatsapp_phone(raw_phone)
+    phone_valid = norm_phone is not None
+    has_pending = bal > 0
+    msg = build_whatsapp_reminder_message(customer_row["name"], bal, lang)
+
+    status_reason: Optional[str] = None
+    whatsapp_url: Optional[str] = None
+    if not has_pending:
+        status_reason = (
+            "No pending balance to remind."
+            if lang == "en"
+            else "Koi udhaar baaki nahi hai."
+            if lang == "hi"
+            else "Konte hi udhar baki nahi."
+        )
+    elif not phone_valid:
+        status_reason = (
+            "Missing or invalid phone number. Add a valid 10-digit mobile number."
+            if lang == "en"
+            else "Phone number nahi hai ya galat hai. Kripya 10 ankon ka number jodein."
+            if lang == "hi"
+            else "Phone number nahi kinva chukicha aahe. Krupaya 10 anki number joda."
+        )
+    else:
+        whatsapp_url = build_whatsapp_url(norm_phone, msg)
+
+    return ReminderDraftResponse(
+        customer_id=str(customer_row["id"]),
+        customer_name=customer_row["name"],
+        balance_paise=bal,
+        formatted_balance=fmt_bal,
+        phone=raw_phone,
+        phone_valid=phone_valid,
+        has_pending_balance=has_pending,
+        message=msg,
+        whatsapp_url=whatsapp_url,
+        status_reason=status_reason,
     )
 
 
@@ -331,11 +390,13 @@ async def parse_voice(payload: VoiceParseRequest):
     target_transaction: Optional[TargetTransactionPreview] = None
     balance_query_result: Optional[CustomerCandidate] = None
     daily_summary: Optional[DailySummaryResponse] = None
+    reminder_draft: Optional[ReminderDraftResponse] = None
 
     db_ok, _ = check_db_health()
     if db_ok and not extraction.needs_clarification:
         try:
             with get_connection() as conn:
+                matched_customer_row = None
                 if extraction.intent == "DAILY_SUMMARY":
                     summary_lang: AppLanguage = (
                         extraction.language_detected
@@ -347,6 +408,7 @@ async def parse_voice(payload: VoiceParseRequest):
                 elif payload.selected_customer_id is not None:
                     chosen = get_customer_by_id(conn, payload.selected_customer_id)
                     if chosen:
+                        matched_customer_row = chosen
                         matched_customer = _to_candidate(chosen)
                 elif extraction.customer_name:
                     all_customers = list_customers_with_balances(conn)
@@ -363,6 +425,7 @@ async def parse_voice(payload: VoiceParseRequest):
                             extraction.language_detected,
                         )
                     elif status_match == "matched":
+                        matched_customer_row = candidates[0]
                         matched_customer = _to_candidate(candidates[0])
 
                 if extraction.intent == "BALANCE_QUERY" and not disambiguation_required:
@@ -373,6 +436,18 @@ async def parse_voice(payload: VoiceParseRequest):
                             matched_customer.balance_paise,
                             extraction.language_detected,
                         )
+                    elif extraction.customer_name:
+                        readback_text = localized_error("customer_not_found", lang)["message"]
+
+                if extraction.intent == "REMINDER_DRAFT" and not disambiguation_required:
+                    if matched_customer_row is not None:
+                        rem_lang: AppLanguage = (
+                            extraction.language_detected
+                            if extraction.language_detected in {"hi", "mr", "en"}
+                            else lang
+                        )
+                        reminder_draft = _build_reminder_draft(matched_customer_row, rem_lang)
+                        readback_text = reminder_draft.status_reason or reminder_draft.message
                     elif extraction.customer_name:
                         readback_text = localized_error("customer_not_found", lang)["message"]
 
@@ -422,6 +497,7 @@ async def parse_voice(payload: VoiceParseRequest):
         balance_query_result=balance_query_result,
         daily_summary=daily_summary,
         mixed_actions=mixed_actions,
+        reminder_draft=reminder_draft,
         readback_text=readback_text,
         db_mutated=False,
     )
@@ -481,6 +557,7 @@ def list_customers(q: Optional[str] = Query(default=None)):
         CustomerSummary(
             id=row["id"],
             name=row["name"],
+            phone=row.get("phone"),
             balance_paise=row["balance_paise"],
             formatted_balance=row["formatted_balance"],
             transaction_count=row["transaction_count"],
@@ -491,6 +568,56 @@ def list_customers(q: Optional[str] = Query(default=None)):
         )
         for row in rows
     ]
+
+
+@app.patch("/api/customers/{customer_id}/phone", response_model=CustomerSummary)
+def set_customer_phone(customer_id: UUID, payload: CustomerPhoneUpdateRequest):
+    """Validate and save a customer's phone number for manual WhatsApp reminders."""
+    db_ok, _ = check_db_health()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
+    ensure_schema_initialized()
+
+    normalized_phone = normalize_whatsapp_phone(payload.phone)
+    if not normalized_phone:
+        return JSONResponse(status_code=400, content={"error": localized_error("invalid_phone", "hi")})
+
+    with get_connection() as conn:
+        updated = update_customer_phone(conn, customer_id, normalized_phone)
+    if not updated:
+        return JSONResponse(status_code=404, content={"error": localized_error("customer_not_found", "hi")})
+
+    return CustomerSummary(
+        id=updated["id"],
+        name=updated["name"],
+        phone=updated.get("phone"),
+        balance_paise=updated["balance_paise"],
+        formatted_balance=updated["formatted_balance"],
+        transaction_count=updated["transaction_count"],
+        last_transaction_type=updated.get("last_transaction_type"),
+        last_transaction_amount_paise=updated.get("last_transaction_amount_paise"),
+        last_transaction_formatted_amount=updated.get("last_transaction_formatted_amount"),
+        last_transaction_at=updated.get("last_transaction_at"),
+    )
+
+
+@app.post("/api/customers/{customer_id}/reminder", response_model=ReminderDraftResponse)
+def draft_customer_reminder(
+    customer_id: UUID,
+    language: AppLanguage = Query(default="hi"),
+):
+    """Generate a localized payment reminder draft and click-to-chat URL (never auto-sends)."""
+    db_ok, _ = check_db_health()
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", language)})
+    ensure_schema_initialized()
+
+    with get_connection() as conn:
+        customer_row = get_customer_by_id(conn, customer_id)
+    if not customer_row:
+        return JSONResponse(status_code=404, content={"error": localized_error("customer_not_found", language)})
+
+    return _build_reminder_draft(customer_row, language)
 
 
 @app.get("/api/customers/{customer_id}/history", response_model=CustomerHistoryResponse)

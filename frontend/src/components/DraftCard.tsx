@@ -121,6 +121,32 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         </div>
       )}
 
+      {draft.reminder_draft && (
+        <div className="mt-3 flex flex-col gap-2 rounded-xl border border-emerald-700 bg-emerald-50 p-3">
+          <p className="text-xs font-extrabold uppercase text-emerald-900">
+            {strings.reminderPreviewTitle}
+          </p>
+          <p className="text-base font-semibold text-slate-950">
+            {draft.reminder_draft.message}
+          </p>
+          {draft.reminder_draft.status_reason && (
+            <p className="text-sm font-bold text-amber-900">
+              {draft.reminder_draft.status_reason}
+            </p>
+          )}
+          {draft.reminder_draft.whatsapp_url && (
+            <a
+              href={draft.reminder_draft.whatsapp_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[48px] items-center justify-center rounded-xl bg-emerald-700 px-4 py-2 text-base font-extrabold text-white hover:bg-emerald-800"
+            >
+              📩 {strings.openWhatsAppLabel}
+            </a>
+          )}
+        </div>
+      )}
+
       {formatted_amount && !draft.balance_query_result && draft.mixed_actions.length === 0 && (
         <p
           className={`mt-1 text-4xl font-black ${

@@ -191,6 +191,16 @@ class FakeCursor:
             self._results = [{"id": new_t["id"]}]
             return
 
+        if q.startswith("UPDATE customers SET phone"):
+            cid = str(params["id"])
+            for c in self.db.customers:
+                if str(c["id"]) == cid:
+                    c["phone"] = params["phone"]
+                    self._results = [dict(c)]
+                    return
+            self._results = []
+            return
+
         if q.startswith("UPDATE transactions SET voided_at = NOW()"):
             tid = str(params["id"])
             updated = []
@@ -1011,6 +1021,75 @@ def test_mixed_transaction_atomic_save_ambiguity_and_rollback(monkeypatch):
     assert len(db2.customers) == 0
     assert len(db2.transactions) == 0
     assert len(db2.audit_logs) == 0
+
+
+def test_whatsapp_reminder_missing_phone_invalid_phone_zero_balance_and_valid_url(monkeypatch):
+    db = _wire_fake_db(monkeypatch)
+    client = TestClient(main.app)
+
+    # 1. Customer with ₹500 balance and missing phone
+    c1 = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CREDIT_GIVEN",
+            "raw_transcript": "Sharma ji ne 500 udhaar liye.",
+            "customer_name": "Sharma ji",
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    ).json()
+    cid = c1["customer_id"]
+
+    rem_no_phone = client.post(f"/api/customers/{cid}/reminder", params={"language": "hi"})
+    assert rem_no_phone.status_code == 200
+    body1 = rem_no_phone.json()
+    assert body1["phone_valid"] is False
+    assert body1["whatsapp_url"] is None
+    assert body1["status_reason"] is not None
+    assert "₹500" in body1["message"]
+
+    # 2. Invalid phone update rejected with 400
+    bad_phone = client.patch(f"/api/customers/{cid}/phone", json={"phone": "12345"})
+    assert bad_phone.status_code == 400
+    assert bad_phone.json()["error"]["code"] == "invalid_phone"
+
+    # 3. Valid phone saved -> reminder generates properly encoded wa.me URL in hi/mr/en
+    ok_phone = client.patch(f"/api/customers/{cid}/phone", json={"phone": "9876543210"})
+    assert ok_phone.status_code == 200
+    assert ok_phone.json()["phone"] == "919876543210"
+
+    rem_valid = client.post(f"/api/customers/{cid}/reminder", params={"language": "mr"})
+    assert rem_valid.status_code == 200
+    body2 = rem_valid.json()
+    assert body2["phone_valid"] is True
+    assert body2["has_pending_balance"] is True
+    assert body2["whatsapp_url"].startswith("https://wa.me/919876543210?text=")
+    assert "baki" in body2["message"].lower()
+
+    # Voice parse also generates reminder preview without auto-sending
+    v_rem = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Sharma ji ko payment reminder bhejna hai"},
+    )
+    assert v_rem.status_code == 200
+    assert v_rem.json()["db_mutated"] is False
+    assert v_rem.json()["reminder_draft"]["whatsapp_url"].startswith("https://wa.me/919876543210?text=")
+
+    # 4. Zero balance -> no whatsapp_url even with valid phone
+    client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "PAYMENT_RECEIVED",
+            "raw_transcript": "Sharma ji ne 500 rupaye diye.",
+            "selected_customer_id": cid,
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    rem_zero = client.post(f"/api/customers/{cid}/reminder", params={"language": "en"})
+    assert rem_zero.status_code == 200
+    assert rem_zero.json()["has_pending_balance"] is False
+    assert rem_zero.json()["whatsapp_url"] is None
 
 
 @pytest.mark.skipif(

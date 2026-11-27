@@ -139,6 +139,21 @@ class MixedActionConfirmInput(BaseModel):
         return value
 
 
+class ReminderDraftResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: str
+    customer_name: str
+    balance_paise: int
+    formatted_balance: str
+    phone: Optional[str] = None
+    phone_valid: bool
+    has_pending_balance: bool
+    message: str
+    whatsapp_url: Optional[str] = None
+    status_reason: Optional[str] = None
+
+
 class VoiceDraftResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -158,6 +173,7 @@ class VoiceDraftResponse(BaseModel):
     balance_query_result: Optional[CustomerCandidate] = None
     daily_summary: Optional[DailySummaryResponse] = None
     mixed_actions: list[MixedActionPreview] = Field(default_factory=list)
+    reminder_draft: Optional[ReminderDraftResponse] = None
     readback_text: str
     db_mutated: Literal[False] = False
 
@@ -218,6 +234,7 @@ class CustomerSummary(BaseModel):
 
     id: str
     name: str
+    phone: Optional[str] = None
     balance_paise: int
     formatted_balance: str
     transaction_count: int
@@ -225,6 +242,12 @@ class CustomerSummary(BaseModel):
     last_transaction_amount_paise: Optional[int] = None
     last_transaction_formatted_amount: Optional[str] = None
     last_transaction_at: Optional[str] = None
+
+
+class CustomerPhoneUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(min_length=1, max_length=32)
 
 
 class CustomerHistoryItem(BaseModel):

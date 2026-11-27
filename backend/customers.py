@@ -153,6 +153,25 @@ def get_customer_by_id(conn: Any, customer_id: UUID) -> Optional[dict[str, Any]]
     return None
 
 
+def update_customer_phone(conn: Any, customer_id: UUID, normalized_phone: str) -> Optional[dict[str, Any]]:
+    """Persist a validated phone number for an existing customer."""
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE customers
+                SET phone = %(phone)s
+                WHERE id = %(id)s
+                RETURNING id, name, phone;
+                """,
+                {"id": str(customer_id), "phone": normalized_phone},
+            )
+            row = cur.fetchone()
+    if not row:
+        return None
+    return get_customer_by_id(conn, customer_id)
+
+
 def create_customer_record(conn: Any, display_name: str, raw_transcript: str) -> dict[str, Any]:
     """Insert a new customer inside an active transaction and record an audit log entry."""
     clean_display = display_name.strip()

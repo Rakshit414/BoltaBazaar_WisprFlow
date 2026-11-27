@@ -89,6 +89,10 @@ _SUMMARY_RE = re.compile(
     r"\b(summary|aaj\s+ka\s+hisab|aaj\s+ka\s+hisaab|today'?s?\s+summary|daily\s+report|aajcha\s+hishob|आज\s+का\s+हिसाब|आजचा\s+हिशोब)\b",
     re.IGNORECASE,
 )
+_REMINDER_RE = re.compile(
+    r"\b(reminder|yaad\s*dila|msg\s+bhej|message\s+bhej|whatsapp)\b",
+    re.IGNORECASE,
+)
 _PAYMENT_RE = re.compile(
     r"\b(diye|diya\s+hai|mila|mile|jama|paid|received|clear\s+kiya|dile|वापस|दिले|जमा|दिए)\b",
     re.IGNORECASE,
@@ -256,6 +260,23 @@ def parse_with_local_fallback(
     if _SUMMARY_RE.search(cleaned):
         return LLMExtractionResult(
             intent="DAILY_SUMMARY",
+            language_detected=lang,
+            confidence=0.9,
+            needs_clarification=False,
+        )
+
+    if _REMINDER_RE.search(cleaned):
+        if not customer_name:
+            return LLMExtractionResult(
+                intent="REMINDER_DRAFT",
+                language_detected=lang,
+                confidence=0.65,
+                needs_clarification=True,
+                clarification_question=_clarification_prompt(lang, "customer"),
+            )
+        return LLMExtractionResult(
+            intent="REMINDER_DRAFT",
+            customer_name=customer_name,
             language_detected=lang,
             confidence=0.9,
             needs_clarification=False,

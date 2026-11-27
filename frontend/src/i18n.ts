@@ -56,6 +56,11 @@ export interface UIStrings {
   speakSummaryLabel: string;
   refreshLabel: string;
   loadingLabel: string;
+  sendReminderLabel: string;
+  reminderPreviewTitle: string;
+  openWhatsAppLabel: string;
+  phonePlaceholder: string;
+  savePhoneLabel: string;
   parserLocalBadge: string;
   parserLlmBadge: string;
   draftCleared: string;
@@ -119,6 +124,11 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     speakSummaryLabel: "बोलकर सुनें",
     refreshLabel: "ताज़ा करें",
     loadingLabel: "लोड हो रहा है...",
+    sendReminderLabel: "व्हाट्सएप याद दिलाएं",
+    reminderPreviewTitle: "मैसेज जांचें (भेजने से पहले)",
+    openWhatsAppLabel: "व्हाट्सएप खोलें व भेजें",
+    phonePlaceholder: "10 अंकों का मोबाइल नंबर",
+    savePhoneLabel: "नंबर सेव करें",
     parserLocalBadge: "लोकल मोड (बिना API Key)",
     parserLlmBadge: "AI मोड",
     draftCleared: "पर्चा हटा दिया गया। सुधारने के लिए फिर से बोलें।",
@@ -180,6 +190,11 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     speakSummaryLabel: "ऐका",
     refreshLabel: "रिफ्रेश करा",
     loadingLabel: "लोड होत आहे...",
+    sendReminderLabel: "व्हॉट्सॲप आठवण पाठवा",
+    reminderPreviewTitle: "संदेश तपासा",
+    openWhatsAppLabel: "व्हॉट्सॲप उघडा आणि पाठवा",
+    phonePlaceholder: "10 अंकी मोबाइल नंबर",
+    savePhoneLabel: "नंबर सेव्ह करा",
     parserLocalBadge: "लोकल मोड (API Key शिवाय)",
     parserLlmBadge: "AI मोड",
     draftCleared: "तात्पुरती नोंद रद्द केली. पुन्हा बोला.",
@@ -241,6 +256,11 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     speakSummaryLabel: "Speak Summary",
     refreshLabel: "Refresh",
     loadingLabel: "Loading...",
+    sendReminderLabel: "WhatsApp Reminder",
+    reminderPreviewTitle: "Review Reminder Message",
+    openWhatsAppLabel: "Open WhatsApp to Send",
+    phonePlaceholder: "10-digit mobile number",
+    savePhoneLabel: "Save Number",
     parserLocalBadge: "Local Fallback Mode (No API Key)",
     parserLlmBadge: "AI Mode",
     draftCleared: "Draft discarded. Speak again to correct or record a new entry.",
