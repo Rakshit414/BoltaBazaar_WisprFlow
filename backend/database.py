@@ -11,6 +11,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 MIGRATION_PATH = Path(__file__).resolve().parent / "migrations" / "init.sql"
+_schema_initialized = False
 
 
 def get_database_url() -> Optional[str]:
@@ -20,7 +21,7 @@ def get_database_url() -> Optional[str]:
 
 
 @contextmanager
-def get_connection(connect_timeout: int = 3) -> Iterator[psycopg.Connection]:
+def get_connection(connect_timeout: int = 8) -> Iterator[psycopg.Connection]:
     """Yield a psycopg connection using dict_row. Caller manages transactions."""
     database_url = get_database_url()
     if not database_url:
@@ -37,12 +38,12 @@ def get_connection(connect_timeout: int = 3) -> Iterator[psycopg.Connection]:
         conn.close()
 
 
-def check_db_health() -> tuple[bool, str]:
+def check_db_health(connect_timeout: int = 5) -> tuple[bool, str]:
     """Check whether PostgreSQL is reachable without raising unhandled exceptions."""
     if not get_database_url():
         return False, "not_configured"
     try:
-        with get_connection(connect_timeout=2) as conn:
+        with get_connection(connect_timeout=connect_timeout) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1;")
                 cur.fetchone()
@@ -51,12 +52,24 @@ def check_db_health() -> tuple[bool, str]:
         return False, "unreachable"
 
 
-def init_schema() -> None:
+def init_schema(connect_timeout: int = 10) -> None:
     """Apply initial schema idempotently when PostgreSQL is reachable."""
+    global _schema_initialized
     if not get_database_url() or not MIGRATION_PATH.exists():
         return
     sql = MIGRATION_PATH.read_text(encoding="utf-8")
-    with get_connection(connect_timeout=5) as conn:
+    with get_connection(connect_timeout=connect_timeout) as conn:
         with conn.cursor() as cur:
             cur.execute(sql)
         conn.commit()
+    _schema_initialized = True
+
+
+def ensure_schema_initialized() -> None:
+    """Lazily initialize schema once per process when DB becomes reachable (handles Neon cold starts)."""
+    if _schema_initialized or not get_database_url():
+        return
+    try:
+        init_schema()
+    except Exception:
+        pass

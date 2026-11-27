@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from customers import get_customer_by_id, list_customers_with_balances, resolve_customer_match
-from database import check_db_health, get_connection, init_schema
+from database import check_db_health, ensure_schema_initialized, get_connection, init_schema
 from ledger import (
     AmbiguousCustomerError,
     AmbiguousTargetTransactionError,
@@ -133,10 +133,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-frontend_origin = os.getenv("FRONTEND_URL", "http://localhost:5173").strip()
+raw_frontend_urls = os.getenv("FRONTEND_URL", "http://localhost:5173")
+parsed_origins = [
+    origin.strip().rstrip("/")
+    for origin in raw_frontend_urls.split(",")
+    if origin.strip()
+]
 allowed_origins = list(
     {
-        frontend_origin,
+        *parsed_origins,
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     }
@@ -164,6 +169,8 @@ def _to_candidate(row: dict) -> CustomerCandidate:
 @app.get("/api/health")
 def health_check() -> dict[str, object]:
     db_ok, db_status = check_db_health()
+    if db_ok:
+        ensure_schema_initialized()
     llm_provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
     has_llm_key = bool(
         os.getenv("GEMINI_API_KEY", "").strip()
@@ -371,6 +378,7 @@ def confirm_transaction_endpoint(payload: ConfirmTransactionRequest):
     db_ok, _ = check_db_health()
     if not db_ok:
         return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", lang)})
+    ensure_schema_initialized()
 
     try:
         with get_connection() as conn:
@@ -409,6 +417,7 @@ def list_customers(q: Optional[str] = Query(default=None)):
     db_ok, _ = check_db_health()
     if not db_ok:
         return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
+    ensure_schema_initialized()
 
     with get_connection() as conn:
         rows = list_customers_with_balances(conn, q)
@@ -434,6 +443,7 @@ def customer_history(customer_id: UUID):
     db_ok, _ = check_db_health()
     if not db_ok:
         return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
+    ensure_schema_initialized()
 
     with get_connection() as conn:
         history = get_customer_history(conn, customer_id)
@@ -448,6 +458,7 @@ def last_transaction(customer_id: Optional[UUID] = Query(default=None)):
     db_ok, _ = check_db_health()
     if not db_ok:
         return JSONResponse(status_code=503, content={"error": localized_error("db_unavailable", "hi")})
+    ensure_schema_initialized()
 
     with get_connection() as conn:
         tx = get_last_active_transaction(conn, customer_id=customer_id)

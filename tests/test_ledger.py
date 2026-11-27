@@ -801,24 +801,135 @@ def test_idempotency_race_unique_violation_recovers_cleanly(monkeypatch):
     reason="Live PostgreSQL unavailable locally (set TEST_DATABASE_URL to run)",
 )
 def test_live_postgres_end_to_end_confirmation_and_history(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
     import database
 
     monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
     database.init_schema()
-    client = TestClient(main.app)
+    # Verify repeated schema initialization is safe and idempotent
+    database.init_schema()
 
-    res = client.post(
+    client = TestClient(main.app)
+    unique_suffix = uuid4().hex[:8]
+    cust_name = f"LivePG_{unique_suffix}"
+
+    # 1. Credit + Customer creation + repeated schema init preservation
+    c1 = client.post(
         "/api/transactions/confirm",
         json={
             "intent": "CREDIT_GIVEN",
-            "raw_transcript": "LivePG TestCustomer ne 150 udhaar liye.",
-            "customer_name": "LivePG TestCustomer",
+            "raw_transcript": f"{cust_name} ne 500 udhaar liye.",
+            "customer_name": cust_name,
             "idempotency_key": str(uuid4()),
             "language": "hi",
         },
     )
-    assert res.status_code == 200
-    cid = res.json()["customer_id"]
+    assert c1.status_code == 200
+    cid = c1.json()["customer_id"]
+    assert c1.json()["balance_paise"] == 50000
+
+    database.init_schema()
+
+    # 2. Payment
+    p1 = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "PAYMENT_RECEIVED",
+            "raw_transcript": f"{cust_name} ne 200 rupaye diye.",
+            "customer_name": cust_name,
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert p1.status_code == 200
+    assert p1.json()["customer_id"] == cid
+    assert p1.json()["balance_paise"] == 30000
+
+    # 3. Concurrent idempotency race against real PostgreSQL
+    race_key = str(uuid4())
+    race_payload = {
+        "intent": "CREDIT_GIVEN",
+        "raw_transcript": f"{cust_name} ne 100 udhaar liye.",
+        "selected_customer_id": cid,
+        "idempotency_key": race_key,
+        "language": "hi",
+    }
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        r_a, r_b = list(
+            pool.map(
+                lambda _: client.post("/api/transactions/confirm", json=race_payload),
+                range(2),
+            )
+        )
+    assert r_a.status_code == 200
+    assert r_b.status_code == 200
+    assert sorted([r_a.json()["status"], r_b.json()["status"]]) == ["duplicate_ignored", "saved"]
+
+    # 4. Concurrent new customer creation race (pg_advisory_xact_lock prevents duplicate customer)
+    race_cust = f"Concurrent_{unique_suffix}"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cr_a, cr_b = list(
+            pool.map(
+                lambda _: client.post(
+                    "/api/transactions/confirm",
+                    json={
+                        "intent": "CREDIT_GIVEN",
+                        "raw_transcript": f"{race_cust} ne 50 udhaar liye.",
+                        "customer_name": race_cust,
+                        "idempotency_key": str(uuid4()),
+                        "language": "hi",
+                    },
+                ),
+                range(2),
+            )
+        )
+    assert cr_a.status_code == 200
+    assert cr_b.status_code == 200
+    assert cr_a.json()["customer_id"] == cr_b.json()["customer_id"]
+
+    # 5. Correction + Undo + Audit Logs + History
+    tx_to_fix = r_a.json()["transaction_id"] or r_b.json()["transaction_id"]
+    corr = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CORRECTION",
+            "raw_transcript": f"{cust_name} ke 100 ko 50 kar do.",
+            "selected_customer_id": cid,
+            "target_transaction_id": tx_to_fix,
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert corr.status_code == 200
+    assert corr.json()["balance_paise"] == 35000
+
+    undone = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "UNDO",
+            "raw_transcript": "Ruko, pichla transaction hata do.",
+            "selected_customer_id": cid,
+            "target_transaction_id": corr.json()["transaction_id"],
+            "idempotency_key": str(uuid4()),
+            "language": "hi",
+        },
+    )
+    assert undone.status_code == 200
+    assert undone.json()["balance_paise"] == 30000
+
     hist = client.get(f"/api/customers/{cid}/history")
     assert hist.status_code == 200
-    assert hist.json()["customer"]["balance_paise"] == 15000
+    assert hist.json()["customer"]["balance_paise"] == 30000
+
+    # 6. Live PostgreSQL rollback verification
+    with database.get_connection() as conn:
+        with pytest.raises(RuntimeError):
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO customers (name, normalized_name) VALUES ('RollbackPG', 'rollbackpg');"
+                    )
+                raise RuntimeError("force rollback")
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM customers WHERE normalized_name = 'rollbackpg';")
+            assert cur.fetchone()["cnt"] == 0
