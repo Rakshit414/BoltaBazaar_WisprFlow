@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    name: Backend Pytest Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13.5
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.5"
+
+      - name: Install backend dependencies
+        run: python -m pip install --upgrade pip && pip install -r backend/requirements.txt
+
+      - name: Run pytest suite (in-memory ledger harness)
+        run: pytest tests -v
+
+  frontend-build:
+    name: Frontend TypeScript & Vite Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Run TypeScript check and Vite production build
+        run: npm --prefix frontend run build
+
+  repo-hygiene:
+    name: Repository Hygiene Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify clean repository rules
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'; then
+            echo "Error: tracked .env file detected."
+            exit 1
+          fi
+          if git ls-files | grep -E '^(pitch_deck|screenshots)/|\.(pdf|ppt|pptx|mp4|mov|webm)$'; then
+            echo "Error: presentation or media export tracked in git."
+            exit 1
+          fi
+          if [ "$(find . -maxdepth 1 -iname 'README*.md' | wc -l)" -ne 1 ]; then
+            echo "Error: exactly one root README.md must exist."
+            exit 1
+          fi

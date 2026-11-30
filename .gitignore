@@ -1,16 +1,23 @@
 # Python
 backend/.venv/
 .venv/
+venv/
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
 
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
 node_modules/
 dist/
+build/
 *.local
 *.tsbuildinfo
 
@@ -19,8 +26,24 @@ dist/
 .env.*
 !.env.example
 
+# Logs & Debug
+*.log
+logs/
+
 # OS / Editor
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+
+# Presentation Assets, Screenshots & Local Exports (never commit to GitHub)
+pitch_deck/
+screenshots/
+*.pdf
+*.ppt
+*.pptx
+*.mp4
+*.mov
+*.webm
+*.tmp
+*.bak
