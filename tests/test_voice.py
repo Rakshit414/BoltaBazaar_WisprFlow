@@ -124,6 +124,8 @@ def test_eight_review_phrases_safety_and_non_mutation(monkeypatch):
         ("500 nahi, 50 rupaye the.", "CORRECTION", None, 5000, None, False),
         ("Ruko, pichla transaction hata do.", "UNDO", None, None, None, False),
         ("Ramesh Sharma ko 200 diye.", "CREDIT_GIVEN", "Ramesh Sharma", 20000, "CREDIT_GIVEN", False),
+        ("वेद को 500 रुपए दिए", "CREDIT_GIVEN", "वेद", 50000, "CREDIT_GIVEN", False),
+        ("वेद को 500 रुपए दिए वेद", "CREDIT_GIVEN", "वेद", 50000, "CREDIT_GIVEN", False),
         ("Maine Gupta ji ko 500 ka maal diya aur unhone 200 diye.", "MIXED_TRANSACTION", "Gupta ji", None, None, False),
     ]
 
