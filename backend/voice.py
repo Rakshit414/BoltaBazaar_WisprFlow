@@ -101,7 +101,7 @@ _CREDIT_RE = re.compile(
     r"\b(udhaar|udhar|khata|credit|likho|likh\s+do|liye|liya|samaan|maal\s+diya|उधार|लिखो|घेतले)\b",
     re.IGNORECASE,
 )
-_KO_GIVEN_RE = re.compile(r"\bko\b.*\b(diye|diya|dile|दिए|दिले)\b", re.IGNORECASE)
+_KO_GIVEN_RE = re.compile(r"(?<!\w)(?:ko|को)(?!\w).*?(?<!\w)(?:diye|diya|dile|दिए|दिया|दिले)(?!\w)", re.IGNORECASE)
 _CASH_SALE_RE = re.compile(r"\b(cash\s+sale|nakad|nagad|नकद|रोख)\b", re.IGNORECASE)
 _CLAUSE_SPLIT_RE = re.compile(r"\b(?:aur|and|lekin|phir|fir)\b", re.IGNORECASE)
 _LEADING_PRONOUN_RE = re.compile(
@@ -109,7 +109,7 @@ _LEADING_PRONOUN_RE = re.compile(
     re.IGNORECASE,
 )
 _CUSTOMER_LEAD_RE = re.compile(
-    r"^\s*([A-Za-z\u0900-\u097F]+(?:\s+[A-Za-z\u0900-\u097F]+){0,2}?)\s+(?:ko|ne|ka|ki|ke|ने|को|का|ची|चा)\b",
+    r"^\s*([A-Za-z\u0900-\u097F]+(?:\s+[A-Za-z\u0900-\u097F]+){0,2}?)\s+(?:ko|ne|ka|ki|ke|ने|को|का|की|के|ची|चा)(?!\w)",
     re.IGNORECASE,
 )
 
