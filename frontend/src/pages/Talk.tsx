@@ -5,6 +5,7 @@ import { MicButton } from "../components/MicButton";
 import { AppLanguage, UIStrings } from "../i18n";
 import {
   ApiRequestError,
+  ClarificationContext,
   confirmTransaction,
   ConfirmTransactionPayload,
   ConfirmTransactionResponse,
@@ -63,6 +64,8 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
 
   const [transcript, setTranscript] = useState("");
   const [draft, setDraft] = useState<VoiceDraftResponse | null>(null);
+  const [pendingClarification, setPendingClarification] =
+    useState<ClarificationContext | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerCandidate | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<TargetTransactionPreview | null>(null);
   const [savedResult, setSavedResult] = useState<ConfirmTransactionResponse | null>(null);
@@ -122,7 +125,41 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     });
   }
 
-  async function submitTranscript(text: string, chosenCustomerId?: string | null) {
+  function startClarificationAnswerListener(
+    ctx: ClarificationContext,
+    expectedGen: number
+  ) {
+    if (!micSupported || parseGenerationRef.current !== expectedGen) return;
+    mainSessionRef.current?.stop();
+    setIsListening(true);
+
+    mainSessionRef.current = startBrowserSpeechRecognition({
+      language,
+      onInterim: (interim) => setTranscript(interim),
+      onFinal: (replyText) => {
+        setIsListening(false);
+        if (parseGenerationRef.current !== expectedGen) return;
+        const decision = interpretVoiceConfirmation(replyText);
+        if (decision === "reject") {
+          handleReject();
+          return;
+        }
+        void submitTranscript(replyText, null, ctx);
+      },
+      onError: () => {
+        setIsListening(false);
+      },
+      onEnd: () => {
+        setIsListening(false);
+      },
+    });
+  }
+
+  async function submitTranscript(
+    text: string,
+    chosenCustomerId?: string | null,
+    activeClarification: ClarificationContext | null = pendingClarification
+  ) {
     const cleaned = text.trim();
     if (!cleaned) return;
 
@@ -140,10 +177,20 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     setIsProcessing(true);
 
     try {
-      const result = await parseVoiceTranscript(cleaned, language, chosenCustomerId);
+      const result = await parseVoiceTranscript(
+        cleaned,
+        language,
+        chosenCustomerId,
+        chosenCustomerId ? null : activeClarification
+      );
       if (parseGenerationRef.current !== gen) return;
 
       setDraft(result);
+      setPendingClarification(result.pending_clarification);
+      if (result.resolved_transcript) {
+        setTranscript(result.resolved_transcript);
+      }
+
       const canListenConfirm =
         result.requires_confirmation &&
         !result.disambiguation_required &&
@@ -152,8 +199,17 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
 
       const effectiveCustomer = result.matched_customer || selectedCustomer;
       speakText(result.readback_text, result.extraction.language_detected, () => {
-        if (canListenConfirm && parseGenerationRef.current === gen) {
-          startVoiceConfirmListener(result, cleaned, effectiveCustomer, result.target_transaction, gen);
+        if (parseGenerationRef.current !== gen) return;
+        if (result.pending_clarification && micSupported) {
+          startClarificationAnswerListener(result.pending_clarification, gen);
+        } else if (canListenConfirm) {
+          startVoiceConfirmListener(
+            result,
+            result.resolved_transcript || cleaned,
+            effectiveCustomer,
+            result.target_transaction,
+            gen
+          );
         }
       });
     } catch (err) {
@@ -199,7 +255,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
 
     const payload: ConfirmTransactionPayload = {
       intent,
-      raw_transcript: rawText,
+      raw_transcript: activeDraft.resolved_transcript || rawText,
       customer_name:
         effectiveCustomer?.name || activeDraft.extraction.customer_name,
       selected_customer_id: effectiveCustomer?.id || null,
@@ -222,6 +278,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     try {
       const res = await confirmTransaction(payload);
       setDraft(null);
+      setPendingClarification(null);
       setSelectedCustomer(null);
       setSelectedTarget(null);
       setSavedResult(res);
@@ -264,6 +321,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     stopConfirmListener();
     stopSpeaking();
     setDraft(null);
+    setPendingClarification(null);
     setSelectedCustomer(null);
     setSelectedTarget(null);
     setStatusMessage(strings.draftCleared);
@@ -273,9 +331,8 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     if (!draft) return;
     setSelectedCustomer(candidate);
 
-    // For CORRECTION / UNDO, re-query read-only parse scoped to the selected customer
     if (draft.extraction.intent === "CORRECTION" || draft.extraction.intent === "UNDO") {
-      void submitTranscript(transcript, candidate.id);
+      void submitTranscript(draft.resolved_transcript || transcript, candidate.id, null);
       return;
     }
 
@@ -297,7 +354,13 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
 
     speakText(updatedReadback, language, () => {
       if (micSupported && parseGenerationRef.current === gen) {
-        startVoiceConfirmListener(updatedDraft, transcript, candidate, selectedTarget, gen);
+        startVoiceConfirmListener(
+          updatedDraft,
+          draft.resolved_transcript || transcript,
+          candidate,
+          selectedTarget,
+          gen
+        );
       }
     });
   }
@@ -324,20 +387,18 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
 
     speakText(updatedReadback, language, () => {
       if (micSupported && parseGenerationRef.current === gen) {
-        startVoiceConfirmListener(updatedDraft, transcript, selectedCustomer, target, gen);
+        startVoiceConfirmListener(
+          updatedDraft,
+          draft.resolved_transcript || transcript,
+          selectedCustomer,
+          target,
+          gen
+        );
       }
     });
   }
 
   function handleMicClick() {
-    const pendingCustomerClarification = Boolean(
-      draft &&
-      draft.extraction.needs_clarification &&
-      draft.extraction.transaction_type &&
-      !draft.extraction.customer_name &&
-      draft.amount_paise !== null
-    );
-    const previousTranscript = transcript;
     parseGenerationRef.current += 1;
     stopConfirmListener();
     stopSpeaking();
@@ -353,10 +414,14 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       return;
     }
 
+    const clarificationForTurn = pendingClarification;
+
     setErrorMessage(null);
     setStatusMessage(null);
     setSavedResult(null);
-    setDraft(null);
+    if (!clarificationForTurn) {
+      setDraft(null);
+    }
     setSelectedCustomer(null);
     setSelectedTarget(null);
     setIsListening(true);
@@ -368,10 +433,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       },
       onFinal: (finalText) => {
         setIsListening(false);
-        const nextTranscript = pendingCustomerClarification
-          ? `${previousTranscript} ${finalText}`.trim()
-          : finalText;
-        void submitTranscript(nextTranscript);
+        void submitTranscript(finalText, null, clarificationForTurn);
       },
       onError: (code) => {
         setIsListening(false);
@@ -379,6 +441,8 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
           setErrorMessage(strings.micPermissionDenied);
         } else if (code === "unsupported") {
           setErrorMessage(strings.micUnsupported);
+        } else if (code === "audio") {
+          setErrorMessage(strings.noSpeechError);
         } else {
           setErrorMessage(strings.networkError);
         }
@@ -424,8 +488,12 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       {errorMessage && (
         <ErrorMessage
           message={errorMessage}
-          retryLabel={transcript ? strings.tryAgain : undefined}
-          onRetry={transcript ? () => void submitTranscript(transcript) : undefined}
+          retryLabel={transcript && !pendingClarification ? strings.tryAgain : undefined}
+          onRetry={
+            transcript && !pendingClarification
+              ? () => void submitTranscript(transcript, null, null)
+              : undefined
+          }
         />
       )}
 
@@ -475,7 +543,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
           onStartVoiceConfirm={() =>
             startVoiceConfirmListener(
               draft,
-              transcript,
+              draft.resolved_transcript || transcript,
               selectedCustomer,
               selectedTarget,
               parseGenerationRef.current
@@ -499,7 +567,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
               key={phrase}
               type="button"
               disabled={isProcessing || isListening || isSaving}
-              onClick={() => void submitTranscript(phrase)}
+              onClick={() => void submitTranscript(phrase, null, pendingClarification)}
               className="min-h-[44px] rounded-xl border border-slate-400 bg-amber-50 px-3 py-2 text-left text-base font-semibold text-slate-900 hover:bg-amber-100 disabled:opacity-50"
             >
               “{phrase}”

@@ -109,12 +109,24 @@ class DailySummaryResponse(BaseModel):
     spoken_summary: str
 
 
+class ClarificationContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pending_intent: IntentType
+    pending_transaction_type: Optional[TransactionType] = None
+    pending_customer_name: Optional[str] = None
+    pending_amount_paise: Optional[int] = Field(default=None, gt=0)
+    missing_field: Literal["customer", "amount"]
+    original_transcript: str = Field(min_length=1, max_length=1000)
+
+
 class VoiceParseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     transcript: str = Field(min_length=1, max_length=1000)
     language_hint: Optional[AppLanguage] = None
     selected_customer_id: Optional[UUID] = None
+    clarification_context: Optional[ClarificationContext] = None
 
 
 class MixedActionPreview(BaseModel):
@@ -174,6 +186,8 @@ class VoiceDraftResponse(BaseModel):
     daily_summary: Optional[DailySummaryResponse] = None
     mixed_actions: list[MixedActionPreview] = Field(default_factory=list)
     reminder_draft: Optional[ReminderDraftResponse] = None
+    pending_clarification: Optional[ClarificationContext] = None
+    resolved_transcript: Optional[str] = None
     readback_text: str
     db_mutated: Literal[False] = False
 

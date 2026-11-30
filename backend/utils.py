@@ -8,6 +8,13 @@ from decimal import Decimal, InvalidOperation
 from typing import Optional
 from urllib.parse import quote
 
+# Custom word boundaries that treat the full Devanagari block (including vowel matras
+# and combining marks) as word characters, fixing Python \b failures on 'को', 'पाँच', etc.
+WB_L = r"(?<![A-Za-z0-9_\u0900-\u097F])"
+WB_R = r"(?![A-Za-z0-9_\u0900-\u097F])"
+
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
 HONORIFICS = {
     "ji",
     "jee",
@@ -29,12 +36,18 @@ HONORIFICS = {
     "seth",
     "sir",
     "madam",
+    "shri",
+    "smt",
     "जी",
     "भाई",
     "भैया",
     "काका",
     "ताई",
     "साहब",
+    "दादा",
+    "भाऊ",
+    "शेट",
+    "श्री",
 }
 
 NUMBER_WORDS = {
@@ -57,12 +70,14 @@ NUMBER_WORDS = {
     "panch": 5,
     "paanch": 5,
     "पांच": 5,
+    "पाँच": 5,
     "पाच": 5,
     "five": 5,
     "chhah": 6,
     "chhe": 6,
     "saha": 6,
     "छह": 6,
+    "छः": 6,
     "सहा": 6,
     "six": 6,
     "saat": 7,
@@ -81,11 +96,27 @@ NUMBER_WORDS = {
     "दस": 10,
     "दहा": 10,
     "ten": 10,
+    "gyarah": 11,
+    "ग्यारह": 11,
+    "अकरा": 11,
+    "eleven": 11,
+    "barah": 12,
+    "बारह": 12,
+    "बारा": 12,
+    "twelve": 12,
+    "pandrah": 15,
+    "पंद्रह": 15,
+    "पंधरा": 15,
+    "fifteen": 15,
     "bees": 20,
     "vis": 20,
     "बीस": 20,
     "वीस": 20,
     "twenty": 20,
+    "pachchees": 25,
+    "pachis": 25,
+    "पच्चीस": 25,
+    "पंचवीस": 25,
     "tees": 30,
     "tis": 30,
     "तीस": 30,
@@ -96,6 +127,7 @@ NUMBER_WORDS = {
     "चाळीस": 40,
     "forty": 40,
     "pachas": 50,
+    "pachaas": 50,
     "पचास": 50,
     "पन्नास": 50,
     "fifty": 50,
@@ -115,25 +147,8 @@ NUMBER_WORDS = {
     "ninety": 90,
 }
 
-SCALES = {
-    "sau": 100,
-    "so": 100,
-    "सौ": 100,
-    "शे": 100,
-    "hundred": 100,
-    "hazaar": 1000,
-    "hajar": 1000,
-    "hazar": 1000,
-    "हजार": 1000,
-    "हज़ार": 1000,
-    "thousand": 1000,
-    "lakh": 100000,
-    "lac": 100000,
-    "लाख": 100000,
-}
-
-# Exact colloquial phrases mapped directly to integer paise
-COLLOQUIAL_EXACT_PAISE = {
+# Exact compound words in Marathi/Hindi that include scale + number together
+COMPOUND_NUMBER_PAISE = {
     "didshe": 15000,
     "deedshe": 15000,
     "did she": 15000,
@@ -155,10 +170,56 @@ COLLOQUIAL_EXACT_PAISE = {
     "saade teen sau": 35000,
     "sadhe teen sau": 35000,
     "साढ़े तीन सौ": 35000,
+    "shambhar": 10000,
+    "शंभर": 10000,
+    "donshe": 20000,
+    "दोनशे": 20000,
+    "teenshe": 30000,
+    "तीनशे": 30000,
+    "charshe": 40000,
+    "चारशे": 40000,
+    "pachshe": 50000,
+    "पाचशे": 50000,
+    "sahashe": 60000,
+    "सहाशे": 60000,
+    "saatshe": 70000,
+    "सातशे": 70000,
+    "aathshe": 80000,
+    "आठशे": 80000,
+    "naushe": 90000,
+    "नऊशे": 90000,
+}
+
+SCALES = {
+    "sau": 100,
+    "so": 100,
+    "सौ": 100,
+    "शे": 100,
+    "hundred": 100,
+    "hazaar": 1000,
+    "hajar": 1000,
+    "hazar": 1000,
+    "हजार": 1000,
+    "हज़ार": 1000,
+    "thousand": 1000,
+    "lakh": 100000,
+    "lac": 100000,
+    "लाख": 100000,
 }
 
 _CORRECTION_SPLIT_RE = re.compile(
-    r"(?:\b(?:arey\s+)?nahi\b|\bna\b|नहीं|\bactually\b|\bsorry\b)",
+    rf"(?:{WB_L}(?:arey\s+)?nahi{WB_R}|{WB_L}na{WB_R}|{WB_L}नहीं{WB_R}|{WB_L}actually{WB_R}|{WB_L}sorry{WB_R})",
+    re.IGNORECASE,
+)
+
+# Hindi/Marathi verb phrases where 'do' means 'give/do', never the number 2
+_VERB_DO_RE = re.compile(
+    rf"{WB_L}(?:hata|kar|likh|bata|de|bhej|mitao|radd|clear|udhaar|udhar)\s+do{WB_R}",
+    re.IGNORECASE,
+)
+
+_NEGATIVE_OR_ZERO_RE = re.compile(
+    rf"(?:(?:^|\s)-\s*\d|{WB_L}minus\s+\d|{WB_L}(?:zero|shunya|शून्य){WB_R}|{WB_L}0+(?:\.0+)?\s*(?:rupaye|rupees|rs|₹|रुपए|रुपये)?{WB_R})",
     re.IGNORECASE,
 )
 
@@ -211,7 +272,6 @@ def extract_correction_clause(text: str) -> str:
     parts = _CORRECTION_SPLIT_RE.split(text)
     if len(parts) <= 1:
         return text
-    # Return the final non-empty segment after a correction cue if it carries content
     for segment in reversed(parts):
         cleaned = segment.strip(" ,.!?;:")
         if cleaned:
@@ -220,8 +280,8 @@ def extract_correction_clause(text: str) -> str:
 
 
 _CORRECTION_PAIR_RE = re.compile(
-    r"(?P<old>\d[\d,]*(?:\.\d{1,2})?)\s*(?:rupaye|rs|₹)?\s*"
-    r"(?:nahi|नहीं|ko|ki\s+jagah|badal\s*kar)\s*,?\s*"
+    r"(?P<old>\d[\d,]*(?:\.\d{1,2})?)\s*(?:rupaye|rupees|rs|₹|रुपए|रुपये)?\s*"
+    r"(?:nahi|नहीं|ko|को|ki\s+jagah|badal\s*kar)\s*,?\s*"
     r"(?P<new>\d[\d,]*(?:\.\d{1,2})?)",
     re.IGNORECASE,
 )
@@ -231,12 +291,13 @@ def extract_correction_amounts(text: str) -> tuple[Optional[int], Optional[int]]
     """Extract (old_amount_paise, new_amount_paise) from correction phrases when present."""
     if not text or not text.strip():
         return None, None
-    match = _CORRECTION_PAIR_RE.search(text)
+    normalized_digits = text.translate(_DEVANAGARI_DIGITS)
+    match = _CORRECTION_PAIR_RE.search(normalized_digits)
     if match:
         old_p = rupees_to_paise(match.group("old"))
         new_p = rupees_to_paise(match.group("new"))
         return (old_p if old_p > 0 else None), (new_p if new_p > 0 else None)
-    return None, normalize_amount_paise(text)
+    return None, normalize_amount_paise(normalized_digits)
 
 
 def _parse_base_number(token: str) -> Optional[int]:
@@ -250,37 +311,43 @@ def normalize_amount_paise(text: str) -> Optional[int]:
     """Extract and normalize Hindi, Marathi, or English amounts into integer paise.
 
     Respects inline self-corrections like '800 nahi 80 rupaye the'.
-    Returns None when no valid positive amount can be found.
+    Returns None when no valid positive amount can be found (or for negative/zero amounts).
     """
     if not text or not text.strip():
         return None
 
-    target_text = extract_correction_clause(text)
+    target_text = extract_correction_clause(text).translate(_DEVANAGARI_DIGITS)
     lowered = re.sub(r"\s+", " ", target_text.lower()).strip()
 
-    # 1. Exact colloquial Hindi/Marathi phrases
-    for phrase, paise_val in COLLOQUIAL_EXACT_PAISE.items():
-        if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", lowered):
+    # Reject explicit negative or zero amounts (never coerce -500 to +500)
+    if _NEGATIVE_OR_ZERO_RE.search(lowered):
+        return None
+
+    # Strip Hindi/Marathi verb particle 'do' (e.g. 'hata do', 'kar do') before word-number parsing
+    word_safe = _VERB_DO_RE.sub(" ", lowered)
+
+    # 1. Exact colloquial / compound Hindi & Marathi phrases
+    for phrase, paise_val in COMPOUND_NUMBER_PAISE.items():
+        if re.search(rf"{WB_L}{re.escape(phrase)}{WB_R}", word_safe):
             return paise_val
 
     # 2. General fractional Hindi/Marathi multipliers:
-    #    derh/dedh <scale> (1.5x), dhai <scale> (2.5x),
-    #    sawa <n> <scale> ((n+0.25)*scale), saade <n> <scale> ((n+0.5)*scale), paune <n> <scale> ((n-0.25)*scale)
+    #    derh/dedh <scale>, dhai <scale>, sawa <n> <scale>, saade <n> <scale>, paune <n> <scale>
     scale_pattern = "|".join(sorted(map(re.escape, SCALES.keys()), key=len, reverse=True))
 
-    m_derh = re.search(rf"\b(?:derh|dedh|डेढ़)\s+({scale_pattern})\b", lowered)
+    m_derh = re.search(rf"{WB_L}(?:derh|dedh|डेढ़){WB_R}\s+({scale_pattern}){WB_R}", word_safe)
     if m_derh:
         scale = SCALES[m_derh.group(1)]
         return (3 * scale * 100) // 2
 
-    m_dhai = re.search(rf"\b(?:dhai|adhai|ढाई)\s+({scale_pattern})\b", lowered)
+    m_dhai = re.search(rf"{WB_L}(?:dhai|adhai|ढाई){WB_R}\s+({scale_pattern}){WB_R}", word_safe)
     if m_dhai:
         scale = SCALES[m_dhai.group(1)]
         return (5 * scale * 100) // 2
 
     m_frac = re.search(
-        rf"\b(sawa|sava|सवा|saade|sadhe|साढ़े|paune|पौने)\s+([^\s]+)(?:\s+({scale_pattern}))?\b",
-        lowered,
+        rf"{WB_L}(sawa|sava|सवा|saade|sadhe|साढ़े|paune|पौने){WB_R}\s+([^\s]+)(?:\s+({scale_pattern}){WB_R})?",
+        word_safe,
     )
     if m_frac:
         prefix, num_tok, scale_tok = m_frac.group(1), m_frac.group(2), m_frac.group(3)
@@ -296,28 +363,58 @@ def normalize_amount_paise(text: str) -> Optional[int]:
             if quarter_units > 0:
                 return (quarter_units * scale * 100) // 4
 
-    # 3. Standalone scale word ("hazaar rupaye", "ek lakh", "sau") or "<n> <scale>"
-    m_scaled = re.search(rf"(?:([^\s]+)\s+)?({scale_pattern})(?!\w)", lowered)
-    if m_scaled:
-        num_tok, scale_tok = m_scaled.group(1), m_scaled.group(2)
-        scale = SCALES[scale_tok]
-        if num_tok:
-            base = _parse_base_number(num_tok)
-            if base is not None and base > 0:
-                return base * scale * 100
-        return scale * 100
+    # 3. Numeric digits (supports Indian commas e.g. 1,00,000 or decimals e.g. 250.50)
+    #    Checked alongside scale multipliers like "5 hundred" / "5 सौ"
+    m_num_scale = re.search(
+        rf"{WB_L}(\d+(?:\.\d{{1,2}})?)\s+({scale_pattern}){WB_R}",
+        word_safe,
+    )
+    if m_num_scale:
+        val_paise = rupees_to_paise(m_num_scale.group(1)) * SCALES[m_num_scale.group(2)]
+        return val_paise if val_paise > 0 else None
 
-    # 4. Numeric digits (supports Indian commas e.g. 1,00,000 or decimals e.g. 250.50)
-    m_digits = re.search(r"\b(\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\b", lowered)
+    m_digits = re.search(
+        rf"{WB_L}(\d{{1,3}}(?:,\d{{2,3}})*(?:\.\d{{1,2}})?|\d+(?:\.\d{{1,2}})?){WB_R}",
+        word_safe,
+    )
     if m_digits:
         paise_val = rupees_to_paise(m_digits.group(1))
         return paise_val if paise_val > 0 else None
 
-    # 5. Standalone number word ("pachas rupaye")
-    for token in re.findall(r"[^\s,]+", lowered):
-        base = _parse_base_number(token)
-        if base is not None and base > 0:
-            return base * 100
+    # 4. Word-based numbers and scales (supports multi-scale e.g. "do hazaar paanch sau" = 2500)
+    tokens = re.findall(r"[^\s,।.!?]+", word_safe)
+    total_rupees = 0
+    current_group = 0
+    found_word_number = False
+
+    for tok in tokens:
+        if tok in SCALES:
+            scale = SCALES[tok]
+            multiplier = current_group if current_group > 0 else 1
+            total_rupees += multiplier * scale
+            current_group = 0
+            found_word_number = True
+        else:
+            val = NUMBER_WORDS.get(tok)
+            if val is not None:
+                # Only treat 'do' as 2 when followed closely by a scale/currency or standalone reply
+                if tok in {"do", "दो"} and len(tokens) > 2:
+                    idx = tokens.index(tok)
+                    next_tok = tokens[idx + 1] if idx + 1 < len(tokens) else ""
+                    if next_tok not in SCALES and next_tok not in {
+                        "rupaye",
+                        "rupees",
+                        "rs",
+                        "रुपए",
+                        "रुपये",
+                    }:
+                        continue
+                current_group += val
+                found_word_number = True
+
+    total_rupees += current_group
+    if found_word_number and total_rupees > 0:
+        return total_rupees * 100
 
     return None
 
@@ -333,11 +430,7 @@ def normalize_customer_name(name: str) -> str:
 
 
 def normalize_whatsapp_phone(phone: Optional[str]) -> Optional[str]:
-    """Validate and normalize a phone number for wa.me click-to-chat links (digits only).
-
-    Supports 10-digit Indian mobile numbers (6-9xxxxxxxxx -> 91...) and +/00 international E.164.
-    Returns None for missing, non-numeric, or invalid phone numbers.
-    """
+    """Validate and normalize a phone number for wa.me click-to-chat links (digits only)."""
     if not phone:
         return None
     raw = phone.strip()

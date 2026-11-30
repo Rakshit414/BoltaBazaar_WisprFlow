@@ -31,6 +31,7 @@ from ledger import (
 )
 from schemas import (
     AppLanguage,
+    ClarificationContext,
     ConfirmTransactionRequest,
     ConfirmTransactionResponse,
     CustomerCandidate,
@@ -38,6 +39,7 @@ from schemas import (
     CustomerPhoneUpdateRequest,
     CustomerSummary,
     DailySummaryResponse,
+    LLMExtractionResult,
     LastTransactionResponse,
     MixedActionPreview,
     ReminderDraftResponse,
@@ -62,6 +64,7 @@ from voice import (
     build_disambiguation_readback,
     build_readback_text,
     build_target_disambiguation_readback,
+    merge_clarification_reply,
     parse_mixed_clauses,
     parse_voice_transcript,
 )
@@ -322,20 +325,90 @@ async def parse_voice(payload: VoiceParseRequest):
         return JSONResponse(status_code=400, content={"error": localized_error("invalid_input", lang)})
 
     extraction, parser_mode = await parse_voice_transcript(transcript, payload.language_hint)
+    effective_transcript = transcript
+    pending_clarification: Optional[ClarificationContext] = None
 
-    # Always prefer deterministic Python normalization for colloquial amounts when present
-    if extraction.intent in {"MIXED_TRANSACTION", "UNKNOWN"} or (
-        extraction.needs_clarification and extraction.amount is None
+    # Handle multi-turn clarification replies ("500 rupees given." -> "Veda")
+    if payload.clarification_context is not None and (
+        extraction.needs_clarification or extraction.intent == "UNKNOWN"
     ):
-        amount_paise = None
-    elif extraction.intent == "CORRECTION":
-        _, new_paise = extract_correction_amounts(transcript)
-        amount_paise = new_paise
+        merged = merge_clarification_reply(
+            transcript, payload.clarification_context, payload.language_hint
+        )
+        if merged is not None:
+            extraction, amount_paise, effective_transcript = merged
+        else:
+            # Keep pending clarification context and re-prompt clearly
+            pending_clarification = payload.clarification_context
+            amount_paise = payload.clarification_context.pending_amount_paise
+            extraction = LLMExtractionResult(
+                intent=payload.clarification_context.pending_intent,
+                customer_name=payload.clarification_context.pending_customer_name,
+                amount=(amount_paise / 100) if amount_paise else None,
+                transaction_type=payload.clarification_context.pending_transaction_type,
+                language_detected=extraction.language_detected,
+                confidence=0.55,
+                needs_clarification=True,
+                clarification_question=extraction.clarification_question
+                or build_readback_text(
+                    LLMExtractionResult(
+                        intent=payload.clarification_context.pending_intent,
+                        language_detected=extraction.language_detected,
+                        confidence=0.55,
+                        needs_clarification=True,
+                        clarification_question=None,
+                    ),
+                    None,
+                ),
+            )
     else:
-        amount_paise = normalize_amount_paise(transcript)
+        # Always prefer deterministic Python normalization for colloquial amounts when present
+        if extraction.intent in {"MIXED_TRANSACTION", "UNKNOWN", "UNDO", "BALANCE_QUERY", "DAILY_SUMMARY", "REMINDER_DRAFT"} or (
+            extraction.needs_clarification and extraction.amount is None
+        ):
+            amount_paise = None
+        elif extraction.intent == "CORRECTION":
+            _, new_paise = extract_correction_amounts(effective_transcript)
+            amount_paise = new_paise
+        else:
+            amount_paise = normalize_amount_paise(effective_transcript)
 
-    if amount_paise is None and not extraction.needs_clarification and extraction.amount is not None and extraction.amount > 0:
-        amount_paise = rupees_to_paise(extraction.amount)
+        if (
+            amount_paise is None
+            and extraction.intent not in {"UNDO", "BALANCE_QUERY", "DAILY_SUMMARY", "REMINDER_DRAFT"}
+            and not (extraction.needs_clarification and extraction.amount is None)
+            and extraction.amount is not None
+            and extraction.amount > 0
+        ):
+            amount_paise = rupees_to_paise(extraction.amount)
+
+    # Construct pending_clarification if a single slot (customer or amount) is missing
+    if pending_clarification is None and extraction.needs_clarification:
+        if (
+            extraction.intent in {"CREDIT_GIVEN", "PAYMENT_RECEIVED"}
+            and extraction.customer_name is None
+            and amount_paise is not None
+            and amount_paise > 0
+        ):
+            pending_clarification = ClarificationContext(
+                pending_intent=extraction.intent,
+                pending_transaction_type=extraction.transaction_type,
+                pending_amount_paise=amount_paise,
+                missing_field="customer",
+                original_transcript=effective_transcript,
+            )
+        elif (
+            extraction.intent in {"CREDIT_GIVEN", "PAYMENT_RECEIVED", "CASH_SALE"}
+            and extraction.customer_name is not None
+            and amount_paise is None
+        ):
+            pending_clarification = ClarificationContext(
+                pending_intent=extraction.intent,
+                pending_transaction_type=extraction.transaction_type,
+                pending_customer_name=extraction.customer_name,
+                missing_field="amount",
+                original_transcript=effective_transcript,
+            )
 
     normalized_name = (
         normalize_customer_name(extraction.customer_name)
@@ -345,7 +418,7 @@ async def parse_voice(payload: VoiceParseRequest):
     formatted_amount = format_inr_from_paise(amount_paise) if amount_paise is not None else None
     mixed_actions: list[MixedActionPreview] = []
     if extraction.intent == "MIXED_TRANSACTION" and not extraction.needs_clarification:
-        parsed_pairs, is_ambig = parse_mixed_clauses(transcript)
+        parsed_pairs, is_ambig = parse_mixed_clauses(effective_transcript)
         if not is_ambig and len(parsed_pairs) >= 2:
             mixed_actions = [
                 MixedActionPreview(
@@ -461,7 +534,7 @@ async def parse_voice(payload: VoiceParseRequest):
                     else:
                         target_cid = matched_customer.id if matched_customer else None
                         resolved_target, resolved_candidates = resolve_target_preview(
-                            conn, extraction.intent, transcript, target_cid
+                            conn, extraction.intent, effective_transcript, target_cid
                         )
                         if resolved_target is not None:
                             target_transaction = resolved_target
@@ -474,7 +547,7 @@ async def parse_voice(payload: VoiceParseRequest):
                             )
                         else:
                             requires_confirmation = False
-                            old_paise, _ = extract_correction_amounts(transcript)
+                            old_paise, _ = extract_correction_amounts(effective_transcript)
                             err_code = (
                                 "matching_transaction_not_found"
                                 if extraction.intent == "CORRECTION" and old_paise is not None
@@ -501,6 +574,8 @@ async def parse_voice(payload: VoiceParseRequest):
         daily_summary=daily_summary,
         mixed_actions=mixed_actions,
         reminder_draft=reminder_draft,
+        pending_clarification=pending_clarification,
+        resolved_transcript=effective_transcript,
         readback_text=readback_text,
         db_mutated=False,
     )

@@ -31,7 +31,9 @@ export interface UIStrings {
   fallbackHeader: string;
   micUnsupported: string;
   micPermissionDenied: string;
+  noSpeechError: string;
   networkError: string;
+  clarificationHint: string;
   tryAgain: string;
   customersTitle: string;
   customersEmpty: string;
@@ -99,7 +101,9 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     fallbackHeader: "डेमो वाक्य (अगर माइक उपलब्ध न हो)",
     micUnsupported: "इस ब्राउज़र में माइक उपलब्ध नहीं है। नीचे डेमो वाक्य या कीबोर्ड डिक्टेशन का उपयोग करें।",
     micPermissionDenied: "माइक की अनुमति नहीं मिली। कृपया ब्राउज़र में माइक चालू करें या डेमो वाक्य आज़माएं।",
+    noSpeechError: "आवाज़ सुनाई नहीं दी। माइक दबाकर फिर से बोलें।",
     networkError: "सर्वर से संपर्क नहीं हो पाया। आपका वाक्य सुरक्षित है, कृपया फिर कोशिश करें।",
+    clarificationHint: "जवाब बोलने के लिए माइक दबाएं (या रद्द करने के लिए 'गलत है' दबाएं)।",
     tryAgain: "फिर से कोशिश करें",
     customersTitle: "ग्राहक खाता",
     customersEmpty: "अभी कोई ग्राहक दर्ज नहीं है। 'बोलें' स्क्रीन से पहला उधार या जमा बोलें।",
@@ -165,7 +169,9 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     fallbackHeader: "डेमो वाक्ये (माइक नसल्यास पर्याय)",
     micUnsupported: "या ब्राउझरमध्ये माइक उपलब्ध नाही. खालील डेमो वाक्ये वापरा.",
     micPermissionDenied: "माइकची परवानगी नाकारली आहे. कृपया माइक सुरू करा किंवा डेमो वाक्य वापरा.",
+    noSpeechError: "आवाज ऐकू आला नाही. माइक दाबून पुन्हा बोला.",
     networkError: "सर्व्हरशी संपर्क होऊ शकला नाही. कृपया पुन्हा प्रयत्न करा.",
+    clarificationHint: "उत्तर बोलण्यासाठी माइक दाबा (किंवा रद्द करण्यासाठी 'चूक आहे' दाबा).",
     tryAgain: "पुन्हा प्रयत्न करा",
     customersTitle: "ग्राहक खाते",
     customersEmpty: "अद्याप कोणताही ग्राहक नोंदवलेला नाही. 'बोला' स्क्रीनवरून पहिली नोंद करा.",
@@ -231,7 +237,9 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     fallbackHeader: "Demo Fallback Phrases (when mic is unavailable)",
     micUnsupported: "Browser microphone speech recognition is unavailable here. Use the demo fallback phrases below.",
     micPermissionDenied: "Microphone permission was denied. Enable mic access or try a demo fallback phrase.",
+    noSpeechError: "Didn't hear that clearly. Tap the mic and speak again.",
     networkError: "Could not reach the server. Your transcript is preserved—please retry.",
+    clarificationHint: "Tap the mic to answer, or tap Galat Hai to cancel.",
     tryAgain: "Try Again",
     customersTitle: "Customer Ledger",
     customersEmpty: "No customers recorded yet. Speak your first transaction on the Talk screen.",

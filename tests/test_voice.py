@@ -169,6 +169,106 @@ def test_eight_review_phrases_safety_and_non_mutation(monkeypatch):
     assert scoped_undo["extraction"]["customer_name"] == "Gupta ji"
 
 
+def test_complete_multilingual_voice_parsing_suite(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    client = TestClient(app)
+
+    cases = [
+        ("वेद को पाँच सौ रुपए दिए", "CREDIT_GIVEN", "वेद", 50000),
+        ("Veda ko 500 rupaye diye", "CREDIT_GIVEN", "Veda", 50000),
+        ("Ved ko 500 diye", "CREDIT_GIVEN", "Ved", 50000),
+        ("500 rupees given to Veda", "CREDIT_GIVEN", "Veda", 50000),
+        ("I gave Veda 500 rupees", "CREDIT_GIVEN", "Veda", 50000),
+        ("Veda ne 500 rupaye udhaar liye", "CREDIT_GIVEN", "Veda", 50000),
+        ("Gupta ji ne 300 rupaye diye", "PAYMENT_RECEIVED", "Gupta ji", 30000),
+        ("Veda paid 500 rupees", "PAYMENT_RECEIVED", "Veda", 50000),
+        ("Received 500 from Veda", "PAYMENT_RECEIVED", "Veda", 50000),
+        ("Veda ne 500 pay kiye", "PAYMENT_RECEIVED", "Veda", 50000),
+        ("500 rupaye cash sale", "CASH_SALE", None, 50000),
+        ("Veda ka balance batao", "BALANCE_QUERY", "Veda", None),
+        ("Veda ka kitna baaki hai", "BALANCE_QUERY", "Veda", None),
+        ("Aaj ka hisaab batao", "DAILY_SUMMARY", None, None),
+        ("Ruko, pichla transaction hata do", "UNDO", None, None),
+        ("Veda ke 500 ko 50 kar do", "CORRECTION", "Veda", 5000),
+        ("वेद ला पाचशे रुपये दिले", "CREDIT_GIVEN", "वेद", 50000),
+        ("Ramesh Sharma ko ₹200 diye", "CREDIT_GIVEN", "Ramesh Sharma", 20000),
+    ]
+
+    for transcript, exp_intent, exp_cust, exp_paise in cases:
+        res = client.post("/api/voice/parse", json={"transcript": transcript})
+        assert res.status_code == 200, transcript
+        body = res.json()
+        assert body["db_mutated"] is False
+        assert body["extraction"]["needs_clarification"] is False, transcript
+        assert body["extraction"]["intent"] == exp_intent, transcript
+        assert body["extraction"]["customer_name"] == exp_cust, transcript
+        assert body["amount_paise"] == exp_paise, transcript
+
+
+def test_multiturn_customer_and_amount_clarification_flows(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    client = TestClient(app)
+
+    # English: "500 rupees given." -> "Veda."
+    en_1 = client.post("/api/voice/parse", json={"transcript": "500 rupees given."}).json()
+    assert en_1["extraction"]["intent"] == "CREDIT_GIVEN"
+    assert en_1["extraction"]["needs_clarification"] is True
+    assert en_1["pending_clarification"]["missing_field"] == "customer"
+    assert en_1["pending_clarification"]["pending_amount_paise"] == 50000
+
+    en_2 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Veda.", "clarification_context": en_1["pending_clarification"]},
+    ).json()
+    assert en_2["extraction"]["intent"] == "CREDIT_GIVEN"
+    assert en_2["extraction"]["customer_name"] == "Veda"
+    assert en_2["amount_paise"] == 50000
+    assert en_2["requires_confirmation"] is True
+    assert en_2["db_mutated"] is False
+
+    # Hindi: "500 रुपये दिए" -> "वेद"
+    hi_1 = client.post("/api/voice/parse", json={"transcript": "500 रुपये दिए"}).json()
+    assert hi_1["pending_clarification"]["missing_field"] == "customer"
+    hi_2 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "वेद", "clarification_context": hi_1["pending_clarification"]},
+    ).json()
+    assert hi_2["extraction"]["intent"] == "CREDIT_GIVEN"
+    assert hi_2["extraction"]["customer_name"] == "वेद"
+    assert hi_2["amount_paise"] == 50000
+    assert hi_2["requires_confirmation"] is True
+
+    # Marathi: "पाचशे रुपये दिले" -> "वेद"
+    mr_1 = client.post("/api/voice/parse", json={"transcript": "पाचशे रुपये दिले"}).json()
+    assert mr_1["pending_clarification"]["missing_field"] == "customer"
+    mr_2 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "वेद", "clarification_context": mr_1["pending_clarification"]},
+    ).json()
+    assert mr_2["extraction"]["intent"] == "CREDIT_GIVEN"
+    assert mr_2["extraction"]["customer_name"] == "वेद"
+    assert mr_2["amount_paise"] == 50000
+
+    # Missing amount clarification: "Veda ko udhaar diya" -> "500"
+    amt_1 = client.post("/api/voice/parse", json={"transcript": "Veda ko udhaar diya"}).json()
+    assert amt_1["pending_clarification"]["missing_field"] == "amount"
+    amt_2 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "500", "clarification_context": amt_1["pending_clarification"]},
+    ).json()
+    assert amt_2["extraction"]["intent"] == "CREDIT_GIVEN"
+    assert amt_2["extraction"]["customer_name"] == "Veda"
+    assert amt_2["amount_paise"] == 50000
+    assert amt_2["requires_confirmation"] is True
+
+    # Negative/zero amount should ask for clarification, never guess
+    neg = client.post("/api/voice/parse", json={"transcript": "Veda ko -500 udhaar diya"}).json()
+    assert neg["extraction"]["needs_clarification"] is True
+    assert neg["amount_paise"] is None
+
+
 def test_api_health_settings_and_readonly_parse_without_env(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)

@@ -1092,6 +1092,78 @@ def test_whatsapp_reminder_missing_phone_invalid_phone_zero_balance_and_valid_ur
     assert rem_zero.json()["whatsapp_url"] is None
 
 
+def test_exact_veda_ledger_lifecycle_and_hindi_clarification_end_to_end(monkeypatch):
+    db = _wire_fake_db(monkeypatch)
+    client = TestClient(main.app)
+
+    # 1. Hindi Devanagari sentence "वेद को पाँच सौ रुपए दिए" -> parse & confirm
+    p_hi = client.post("/api/voice/parse", json={"transcript": "वेद को पाँच सौ रुपए दिए"}).json()
+    assert p_hi["extraction"]["intent"] == "CREDIT_GIVEN"
+    assert p_hi["extraction"]["customer_name"] == "वेद"
+    assert p_hi["amount_paise"] == 50000
+    assert len(db.transactions) == 0  # Parse never mutates
+
+    c_hi = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CREDIT_GIVEN",
+            "raw_transcript": p_hi["resolved_transcript"],
+            "customer_name": p_hi["extraction"]["customer_name"],
+            "amount": p_hi["extraction"]["amount"],
+            "idempotency_key": p_hi["draft_id"],
+            "language": "hi",
+        },
+    ).json()
+    assert c_hi["balance_paise"] == 50000
+
+    # 2. Section 4 exact scenario for Veda: +500 - 200 + 300 - 100 = ₹500
+    step1 = client.post("/api/voice/parse", json={"transcript": "500 rupees given."}).json()
+    step2 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Veda", "clarification_context": step1["pending_clarification"]},
+    ).json()
+    assert step2["requires_confirmation"] is True
+
+    s1 = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": "CREDIT_GIVEN",
+            "raw_transcript": step2["resolved_transcript"],
+            "customer_name": step2["extraction"]["customer_name"],
+            "amount": step2["extraction"]["amount"],
+            "idempotency_key": step2["draft_id"],
+            "language": "en",
+        },
+    ).json()
+    veda_id = s1["customer_id"]
+    assert s1["balance_paise"] == 50000
+
+    for transcript, intent in [
+        ("Veda paid 200 rupees", "PAYMENT_RECEIVED"),
+        ("I gave Veda 300 rupees", "CREDIT_GIVEN"),
+        ("Received 100 from Veda", "PAYMENT_RECEIVED"),
+    ]:
+        d = client.post("/api/voice/parse", json={"transcript": transcript}).json()
+        assert d["extraction"]["intent"] == intent
+        res = client.post(
+            "/api/transactions/confirm",
+            json={
+                "intent": intent,
+                "raw_transcript": transcript,
+                "selected_customer_id": veda_id,
+                "amount": d["extraction"]["amount"],
+                "idempotency_key": d["draft_id"],
+                "language": "en",
+            },
+        )
+        assert res.status_code == 200
+
+    hist = client.get(f"/api/customers/{veda_id}/history").json()
+    assert hist["customer"]["balance_paise"] == 50000
+    assert hist["customer"]["formatted_balance"] == "₹500"
+    assert len(hist["transactions"]) == 4
+
+
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="Live PostgreSQL unavailable locally (set TEST_DATABASE_URL to run)",

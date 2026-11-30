@@ -51,7 +51,7 @@ export function startBrowserSpeechRecognition(opts: {
   language: AppLanguage;
   onInterim: (text: string) => void;
   onFinal: (text: string) => void;
-  onError: (code: "not-allowed" | "unsupported" | "audio" | "unknown") => void;
+  onError: (code: "not-allowed" | "unsupported" | "audio" | "network" | "unknown") => void;
   onEnd: () => void;
 }): SpeechSessionHandle {
   const Ctor = getSpeechRecognitionCtor();
@@ -67,8 +67,10 @@ export function startBrowserSpeechRecognition(opts: {
   recognition.maxAlternatives = 1;
 
   let finalized = false;
+  let cancelled = false;
 
   recognition.onresult = (event) => {
+    if (cancelled) return;
     let interim = "";
     let finalText = "";
     for (let i = 0; i < event.results.length; i += 1) {
@@ -90,17 +92,22 @@ export function startBrowserSpeechRecognition(opts: {
   };
 
   recognition.onerror = (event) => {
+    if (cancelled || event.error === "aborted") {
+      return;
+    }
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
       opts.onError("not-allowed");
     } else if (event.error === "no-speech" || event.error === "audio-capture") {
       opts.onError("audio");
+    } else if (event.error === "network") {
+      opts.onError("network");
     } else {
       opts.onError("unknown");
     }
   };
 
   recognition.onend = () => {
-    if (!finalized) {
+    if (!finalized && !cancelled) {
       opts.onEnd();
     }
   };
@@ -108,6 +115,7 @@ export function startBrowserSpeechRecognition(opts: {
   recognition.start();
   return {
     stop: () => {
+      cancelled = true;
       try {
         recognition.stop();
       } catch {

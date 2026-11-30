@@ -80,6 +80,15 @@ export interface ReminderDraftResponse {
   status_reason: string | null;
 }
 
+export interface ClarificationContext {
+  pending_intent: string;
+  pending_transaction_type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE" | null;
+  pending_customer_name: string | null;
+  pending_amount_paise: number | null;
+  missing_field: "customer" | "amount";
+  original_transcript: string;
+}
+
 export interface VoiceDraftResponse {
   draft_id: string;
   parser_mode: "gemini" | "groq" | "local_fallback";
@@ -98,6 +107,8 @@ export interface VoiceDraftResponse {
   daily_summary: DailySummaryResponse | null;
   mixed_actions: MixedActionPreview[];
   reminder_draft: ReminderDraftResponse | null;
+  pending_clarification: ClarificationContext | null;
+  resolved_transcript: string | null;
   readback_text: string;
   db_mutated: false;
 }
@@ -228,7 +239,8 @@ export async function updateSettings(language: AppLanguage): Promise<SettingsRes
 export async function parseVoiceTranscript(
   transcript: string,
   languageHint?: AppLanguage,
-  selectedCustomerId?: string | null
+  selectedCustomerId?: string | null,
+  clarificationContext?: ClarificationContext | null
 ): Promise<VoiceDraftResponse> {
   const res = await fetch(apiUrl("/api/voice/parse"), {
     method: "POST",
@@ -237,6 +249,7 @@ export async function parseVoiceTranscript(
       transcript,
       language_hint: languageHint,
       selected_customer_id: selectedCustomerId || null,
+      clarification_context: clarificationContext || null,
     }),
   });
   if (!res.ok) {

@@ -259,6 +259,22 @@ export const DraftCard: React.FC<DraftCardProps> = ({
         </div>
       )}
 
+      {draft.pending_clarification && (
+        <div className="mt-3 flex flex-col gap-2 rounded-xl border border-amber-600 bg-amber-50 p-3">
+          <p className="text-sm font-bold text-slate-900">
+            {strings.clarificationHint}
+          </p>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={onReject}
+            className="min-h-[44px] rounded-xl border-2 border-red-700 bg-red-50 px-4 py-2 text-base font-extrabold text-red-800 hover:bg-red-100"
+          >
+            {strings.galatHai}
+          </button>
+        </div>
+      )}
+
       {showConfirmationButtons && (
         <div className="mt-4 flex flex-col gap-3">
           <button

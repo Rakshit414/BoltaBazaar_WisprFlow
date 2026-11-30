@@ -26,6 +26,9 @@ def test_hindi_colloquial_amounts_to_paise():
     assert normalize_amount_paise("ek hazaar") == 100000
     assert normalize_amount_paise("hazaar") == 100000
     assert normalize_amount_paise("ek lakh") == 10000000
+    assert normalize_amount_paise("पाँच सौ रुपए") == 50000
+    assert normalize_amount_paise("दो हज़ार पाँच सौ") == 250000
+    assert normalize_amount_paise("५०० रुपये") == 50000
 
 
 def test_marathi_colloquial_amounts_to_paise():
@@ -33,6 +36,16 @@ def test_marathi_colloquial_amounts_to_paise():
     assert normalize_amount_paise("adichshe rupaye") == 25000
     assert normalize_amount_paise("दीडशे") == 15000
     assert normalize_amount_paise("अडीचशे") == 25000
+    assert normalize_amount_paise("पाचशे रुपये") == 50000
+    assert normalize_amount_paise("शंभर रुपये") == 10000
+
+
+def test_negative_zero_and_verb_do_rejected_as_amounts():
+    assert normalize_amount_paise("-500 rupaye") is None
+    assert normalize_amount_paise("minus 200 rupees") is None
+    assert normalize_amount_paise("0 rupaye") is None
+    assert normalize_amount_paise("zero rupees") is None
+    assert normalize_amount_paise("Ruko, pichla transaction hata do") is None
 
 
 def test_inline_correction_uses_final_amount():
@@ -68,6 +81,7 @@ def test_customer_name_normalization_strips_honorifics():
     assert normalize_customer_name("Patil Kaka") == "patil"
     assert normalize_customer_name("Sunita Tai") == "sunita"
     assert normalize_customer_name("Gupta Bhai") == "gupta"
+    assert normalize_customer_name("वेद जी") == "वेद"
 
 
 def test_whatsapp_phone_normalization_and_url_encoding():
