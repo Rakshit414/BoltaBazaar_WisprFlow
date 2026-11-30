@@ -109,6 +109,15 @@ class DailySummaryResponse(BaseModel):
     spoken_summary: str
 
 
+ClarificationReason = Literal[
+    "ambiguous_direction",
+    "missing_customer",
+    "missing_amount",
+    "incomplete_sentence",
+    "unrecognized_speech",
+]
+
+
 class ClarificationContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -116,7 +125,7 @@ class ClarificationContext(BaseModel):
     pending_transaction_type: Optional[TransactionType] = None
     pending_customer_name: Optional[str] = None
     pending_amount_paise: Optional[int] = Field(default=None, gt=0)
-    missing_field: Literal["customer", "amount"]
+    missing_field: Literal["customer", "amount", "direction"]
     original_transcript: str = Field(min_length=1, max_length=1000)
 
 
@@ -187,6 +196,7 @@ class VoiceDraftResponse(BaseModel):
     mixed_actions: list[MixedActionPreview] = Field(default_factory=list)
     reminder_draft: Optional[ReminderDraftResponse] = None
     pending_clarification: Optional[ClarificationContext] = None
+    clarification_reason: Optional[ClarificationReason] = None
     resolved_transcript: Optional[str] = None
     readback_text: str
     db_mutated: Literal[False] = False

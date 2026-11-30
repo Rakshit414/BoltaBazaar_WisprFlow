@@ -314,3 +314,95 @@ def test_confirm_returns_localized_503_when_db_unavailable(monkeypatch):
     )
     assert res.status_code == 503
     assert res.json()["error"]["code"] == "db_unavailable"
+
+
+def test_ambiguous_direction_clarification_and_natural_phrasings(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    client = TestClient(app)
+
+    # 1. Ambiguous phrase must NEVER guess direction, must preserve customer + amount and ask direction
+    amb = client.post("/api/voice/parse", json={"transcript": "250 rupees to Ramesh"}).json()
+    assert amb["extraction"]["intent"] == "UNKNOWN"
+    assert amb["extraction"]["customer_name"] == "Ramesh"
+    assert amb["amount_paise"] == 25000
+    assert amb["clarification_reason"] == "ambiguous_direction"
+    assert amb["pending_clarification"]["missing_field"] == "direction"
+    assert amb["pending_clarification"]["pending_customer_name"] == "Ramesh"
+    assert amb["pending_clarification"]["pending_amount_paise"] == 25000
+    assert amb["readback_text"] == "Did you give ₹250 to Ramesh, or did Ramesh pay you ₹250?"
+    assert amb["requires_confirmation"] is False
+    assert amb["db_mutated"] is False
+
+    # 2. All six natural direction clarification replies must preserve customer & amount
+    for reply, expected_intent in [
+        ("I gave him", "CREDIT_GIVEN"),
+        ("Udhar diya", "CREDIT_GIVEN"),
+        ("Maine diye", "CREDIT_GIVEN"),
+        ("He paid me", "PAYMENT_RECEIVED"),
+        ("Usne diye", "PAYMENT_RECEIVED"),
+        ("Payment mila", "PAYMENT_RECEIVED"),
+    ]:
+        res = client.post(
+            "/api/voice/parse",
+            json={"transcript": reply, "clarification_context": amb["pending_clarification"]},
+        ).json()
+        assert res["extraction"]["intent"] == expected_intent
+        assert res["extraction"]["transaction_type"] == expected_intent
+        assert res["extraction"]["customer_name"] == "Ramesh"
+        assert res["amount_paise"] == 25000
+        assert res["requires_confirmation"] is True
+        assert res["pending_clarification"] is None
+
+    # 3. Invalid reply to direction prompt keeps context and re-asks direction
+    bad_reply = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Hello", "clarification_context": amb["pending_clarification"]},
+    ).json()
+    assert bad_reply["clarification_reason"] == "ambiguous_direction"
+    assert bad_reply["pending_clarification"]["missing_field"] == "direction"
+    assert bad_reply["pending_clarification"]["pending_customer_name"] == "Ramesh"
+    assert bad_reply["pending_clarification"]["pending_amount_paise"] == 25000
+
+    # 4. Natural English and Hinglish phrasing matrix
+    for phrase, expected_intent in [
+        ("I gave 250 to Ramesh", "CREDIT_GIVEN"),
+        ("Ramesh paid me 250", "PAYMENT_RECEIVED"),
+        ("Ramesh ko 250 diye", "CREDIT_GIVEN"),
+        ("Ramesh se 250 mile", "PAYMENT_RECEIVED"),
+        ("250 udhaar Ramesh ko", "CREDIT_GIVEN"),
+        ("Ramesh ka 250 baaki hai", "CREDIT_GIVEN"),
+    ]:
+        parsed = client.post("/api/voice/parse", json={"transcript": phrase}).json()
+        assert parsed["extraction"]["intent"] == expected_intent, f"Failed on {phrase}: {parsed}"
+        assert parsed["extraction"]["customer_name"] == "Ramesh", f"Customer wrong on {phrase}: {parsed}"
+        assert parsed["amount_paise"] == 25000, f"Amount wrong on {phrase}: {parsed}"
+        assert parsed["requires_confirmation"] is True
+
+
+def test_five_clarification_categories_distinguished(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    client = TestClient(app)
+
+    amb = client.post("/api/voice/parse", json={"transcript": "250 rupees to Ramesh"}).json()
+    assert amb["clarification_reason"] == "ambiguous_direction"
+
+    missing_cust = client.post("/api/voice/parse", json={"transcript": "500 rupees given"}).json()
+    assert missing_cust["clarification_reason"] == "missing_customer"
+    assert missing_cust["pending_clarification"]["missing_field"] == "customer"
+
+    missing_amt = client.post("/api/voice/parse", json={"transcript": "Ramesh ko udhaar diya"}).json()
+    assert missing_amt["clarification_reason"] == "missing_amount"
+    assert missing_amt["pending_clarification"]["missing_field"] == "amount"
+
+    inc = client.post("/api/voice/parse", json={"transcript": "250"}).json()
+    assert inc["clarification_reason"] == "incomplete_sentence"
+    assert inc["amount_paise"] == 25000
+    assert inc["pending_clarification"] is None
+
+    unrec = client.post("/api/voice/parse", json={"transcript": "hmm hello"}).json()
+    assert unrec["clarification_reason"] == "unrecognized_speech"
+    assert unrec["pending_clarification"] is None

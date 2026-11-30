@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { DraftCard } from "../components/DraftCard";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { MicButton } from "../components/MicButton";
+import { MicCalibration } from "../components/MicCalibration";
 import { AppLanguage, UIStrings } from "../i18n";
 import {
   ApiRequestError,
@@ -19,10 +20,13 @@ import {
   interpretVoiceConfirmation,
   isBrowserSpeechSupported,
   speakText,
+  SpeechRecognitionErrorCode,
   SpeechSessionHandle,
   startBrowserSpeechRecognition,
   stopSpeaking,
 } from "../services/voice";
+
+const MIC_CHECK_STORAGE_KEY = "bolta_mic_check_done";
 
 interface TalkProps {
   language: AppLanguage;
@@ -71,10 +75,22 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
   const [savedResult, setSavedResult] = useState<ConfirmTransactionResponse | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isMicPermissionError, setIsMicPermissionError] = useState(false);
+  const [showMicCheck, setShowMicCheck] = useState<boolean>(() => {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        window.localStorage.getItem(MIC_CHECK_STORAGE_KEY) !== "1"
+      );
+    } catch {
+      return false;
+    }
+  });
 
   const mainSessionRef = useRef<SpeechSessionHandle | null>(null);
   const confirmSessionRef = useRef<SpeechSessionHandle | null>(null);
   const parseGenerationRef = useRef(0);
+  const lastSpokenRef = useRef<{ text: string; at: number } | null>(null);
   const micSupported = isBrowserSpeechSupported();
 
   useEffect(() => {
@@ -85,6 +101,56 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       stopSpeaking();
     };
   }, []);
+
+  // Stop any active microphone session or TTS readback cleanly on language switch
+  useEffect(() => {
+    parseGenerationRef.current += 1;
+    mainSessionRef.current?.stop();
+    confirmSessionRef.current?.stop();
+    stopSpeaking();
+    setIsListening(false);
+    setIsVoiceConfirmListening(false);
+  }, [language]);
+
+  function applySpeechError(code: SpeechRecognitionErrorCode) {
+    if (code === "not-allowed") {
+      setIsMicPermissionError(true);
+      setErrorMessage(strings.micPermissionDenied);
+    } else if (code === "unsupported") {
+      setIsMicPermissionError(false);
+      setErrorMessage(strings.micUnsupported);
+    } else if (code === "speech-network") {
+      setIsMicPermissionError(false);
+      setErrorMessage(strings.speechNetworkError);
+    } else if (code === "timeout") {
+      setIsMicPermissionError(false);
+      setErrorMessage(strings.recognitionTimeoutError);
+    } else {
+      setIsMicPermissionError(false);
+      setErrorMessage(strings.noSpeechError);
+    }
+  }
+
+  function dismissMicCheck() {
+    try {
+      window.localStorage.setItem(MIC_CHECK_STORAGE_KEY, "1");
+    } catch {
+      // ignore storage failures
+    }
+    setShowMicCheck(false);
+  }
+
+  function isDuplicateSpokenFinal(text: string): boolean {
+    const normalized = text.trim().toLowerCase();
+    if (!normalized) return true;
+    const now = Date.now();
+    const prev = lastSpokenRef.current;
+    if (prev && prev.text === normalized && now - prev.at < 1500) {
+      return true;
+    }
+    lastSpokenRef.current = { text: normalized, at: now };
+    return false;
+  }
 
   function stopConfirmListener() {
     confirmSessionRef.current?.stop();
@@ -139,6 +205,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       onFinal: (replyText) => {
         setIsListening(false);
         if (parseGenerationRef.current !== expectedGen) return;
+        if (isDuplicateSpokenFinal(replyText)) return;
         const decision = interpretVoiceConfirmation(replyText);
         if (decision === "reject") {
           handleReject();
@@ -146,8 +213,10 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
         }
         void submitTranscript(replyText, null, ctx);
       },
-      onError: () => {
+      onError: (code) => {
         setIsListening(false);
+        if (parseGenerationRef.current !== expectedGen) return;
+        applySpeechError(code);
       },
       onEnd: () => {
         setIsListening(false);
@@ -168,6 +237,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     stopSpeaking();
     setTranscript(cleaned);
     setErrorMessage(null);
+    setIsMicPermissionError(false);
     setStatusMessage(null);
     setSavedResult(null);
     if (!chosenCustomerId) {
@@ -398,6 +468,14 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     });
   }
 
+  function handleSelectDirection(txType: "CREDIT_GIVEN" | "PAYMENT_RECEIVED") {
+    const ctx = pendingClarification || draft?.pending_clarification || null;
+    if (!ctx) return;
+    const replyPhrase =
+      txType === "CREDIT_GIVEN" ? "Udhar diya" : "Payment mila";
+    void submitTranscript(replyPhrase, null, ctx);
+  }
+
   function handleMicClick() {
     parseGenerationRef.current += 1;
     stopConfirmListener();
@@ -410,6 +488,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     }
 
     if (!micSupported) {
+      setIsMicPermissionError(false);
       setErrorMessage(strings.micUnsupported);
       return;
     }
@@ -417,6 +496,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
     const clarificationForTurn = pendingClarification;
 
     setErrorMessage(null);
+    setIsMicPermissionError(false);
     setStatusMessage(null);
     setSavedResult(null);
     if (!clarificationForTurn) {
@@ -433,19 +513,12 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       },
       onFinal: (finalText) => {
         setIsListening(false);
+        if (isDuplicateSpokenFinal(finalText)) return;
         void submitTranscript(finalText, null, clarificationForTurn);
       },
       onError: (code) => {
         setIsListening(false);
-        if (code === "not-allowed") {
-          setErrorMessage(strings.micPermissionDenied);
-        } else if (code === "unsupported") {
-          setErrorMessage(strings.micUnsupported);
-        } else if (code === "audio") {
-          setErrorMessage(strings.noSpeechError);
-        } else {
-          setErrorMessage(strings.networkError);
-        }
+        applySpeechError(code);
       },
       onEnd: () => {
         setIsListening(false);
@@ -461,7 +534,36 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
 
   return (
     <div className="flex flex-col items-center gap-5">
-      <div className="pt-2">
+      {showMicCheck ? (
+        <div className="w-full">
+          <MicCalibration
+            language={language}
+            strings={strings}
+            onComplete={dismissMicCheck}
+            onSkip={dismissMicCheck}
+          />
+        </div>
+      ) : (
+        <div className="flex w-full justify-end">
+          <button
+            type="button"
+            onClick={() => {
+              parseGenerationRef.current += 1;
+              mainSessionRef.current?.stop();
+              confirmSessionRef.current?.stop();
+              stopSpeaking();
+              setIsListening(false);
+              setIsVoiceConfirmListening(false);
+              setShowMicCheck(true);
+            }}
+            className="min-h-[36px] rounded-xl border border-amber-700 bg-amber-50 px-3 py-1 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+          >
+            🎙️ {strings.micCheckBtn}
+          </button>
+        </div>
+      )}
+
+      <div className="pt-1">
         <MicButton
           isListening={isListening}
           isProcessing={isProcessing || isSaving}
@@ -486,15 +588,25 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       )}
 
       {errorMessage && (
-        <ErrorMessage
-          message={errorMessage}
-          retryLabel={transcript && !pendingClarification ? strings.tryAgain : undefined}
-          onRetry={
-            transcript && !pendingClarification
-              ? () => void submitTranscript(transcript, null, null)
-              : undefined
-          }
-        />
+        <div className="flex w-full flex-col gap-2">
+          <ErrorMessage
+            message={errorMessage}
+            retryLabel={transcript && !pendingClarification ? strings.tryAgain : undefined}
+            onRetry={
+              transcript && !pendingClarification
+                ? () => void submitTranscript(transcript, null, null)
+                : undefined
+            }
+          />
+          {isMicPermissionError && (
+            <div className="rounded-xl border border-red-300 bg-white p-3 text-xs text-slate-900 shadow-sm">
+              <p className="font-extrabold">{strings.micChromeHelpTitle}</p>
+              <p className="mt-0.5 font-semibold text-slate-700">
+                {strings.micChromeHelpSteps}
+              </p>
+            </div>
+          )}
+        </div>
       )}
 
       {statusMessage && (
@@ -540,6 +652,7 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
           selectedTarget={selectedTarget}
           onSelectCandidate={handleSelectCandidate}
           onSelectTarget={handleSelectTarget}
+          onSelectDirection={handleSelectDirection}
           onStartVoiceConfirm={() =>
             startVoiceConfirmListener(
               draft,

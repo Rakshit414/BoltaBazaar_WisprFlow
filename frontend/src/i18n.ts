@@ -32,8 +32,31 @@ export interface UIStrings {
   micUnsupported: string;
   micPermissionDenied: string;
   noSpeechError: string;
+  speechNetworkError: string;
+  recognitionTimeoutError: string;
   networkError: string;
   clarificationHint: string;
+  directionCreditBtn: string;
+  directionPaymentBtn: string;
+  micCheckBtn: string;
+  micCheckTitle: string;
+  micCheckSubtitle: string;
+  micCheckDisclaimer: string;
+  micCheckStartBtn: string;
+  micCheckSkipBtn: string;
+  micCheckCloseBtn: string;
+  micCheckRetryBtn: string;
+  micCheckSamplePrompt: string;
+  micCheckSampleSentence: string;
+  micCheckMeasuringNoise: string;
+  micCheckListeningSample: string;
+  micCheckLevelLabel: string;
+  micCheckHeardLabel: string;
+  micStatusWorking: string;
+  micStatusQuiet: string;
+  micStatusNoisy: string;
+  micChromeHelpTitle: string;
+  micChromeHelpSteps: string;
   tryAgain: string;
   customersTitle: string;
   customersEmpty: string;
@@ -102,8 +125,31 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     micUnsupported: "इस ब्राउज़र में माइक उपलब्ध नहीं है। नीचे डेमो वाक्य या कीबोर्ड डिक्टेशन का उपयोग करें।",
     micPermissionDenied: "माइक की अनुमति नहीं मिली। कृपया ब्राउज़र में माइक चालू करें या डेमो वाक्य आज़माएं।",
     noSpeechError: "आवाज़ सुनाई नहीं दी। माइक दबाकर फिर से बोलें।",
+    speechNetworkError: "ब्राउज़र की आवाज़ पहचान सेवा में नेटवर्क समस्या आई। कृपया फिर से बोलें।",
+    recognitionTimeoutError: "बोलने का समय पूरा हुआ। माइक दबाकर फिर से बोलें।",
     networkError: "सर्वर से संपर्क नहीं हो पाया। आपका वाक्य सुरक्षित है, कृपया फिर कोशिश करें।",
     clarificationHint: "जवाब बोलने के लिए माइक दबाएं (या रद्द करने के लिए 'गलत है' दबाएं)।",
+    directionCreditBtn: "उधार दिया (Credit)",
+    directionPaymentBtn: "जमा मिला (Payment)",
+    micCheckBtn: "माइक जांच",
+    micCheckTitle: "माइक जांच (वैकल्पिक)",
+    micCheckSubtitle: "जांचें कि आपका माइक और दुकान का माहौल साफ़ आवाज़ पकड़ रहे हैं या नहीं।",
+    micCheckDisclaimer: "यह केवल माइक इनपुट और शोर की जांच है; यह ब्राउज़र के क्लाउड स्पीच इंजन को कैलिब्रेट नहीं करता।",
+    micCheckStartBtn: "माइक जांच शुरू करें",
+    micCheckSkipBtn: "अभी छोड़ें",
+    micCheckCloseBtn: "जारी रखें",
+    micCheckRetryBtn: "फिर से जांचें",
+    micCheckSamplePrompt: "अब यह वाक्य बोलकर देखें:",
+    micCheckSampleSentence: "रमेश को 250 दिए",
+    micCheckMeasuringNoise: "आसपास के शोर की जांच हो रही है (2 सेकंड शांत रहें)...",
+    micCheckListeningSample: "सुन रहे हैं... ऊपर लिखा वाक्य बोलें",
+    micCheckLevelLabel: "माइक इनपुट स्तर:",
+    micCheckHeardLabel: "पहचाना गया वाक्य:",
+    micStatusWorking: "Microphone working.",
+    micStatusQuiet: "Microphone input too quiet.",
+    micStatusNoisy: "Background noise appears high.",
+    micChromeHelpTitle: "Chrome में माइक की अनुमति कैसे दें:",
+    micChromeHelpSteps: "URL के बाईं ओर लॉक/सेटिंग आइकन दबाएं → Microphone को 'Allow' करें → पेज रीलोड करें।",
     tryAgain: "फिर से कोशिश करें",
     customersTitle: "ग्राहक खाता",
     customersEmpty: "अभी कोई ग्राहक दर्ज नहीं है। 'बोलें' स्क्रीन से पहला उधार या जमा बोलें।",
@@ -170,8 +216,31 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     micUnsupported: "या ब्राउझरमध्ये माइक उपलब्ध नाही. खालील डेमो वाक्ये वापरा.",
     micPermissionDenied: "माइकची परवानगी नाकारली आहे. कृपया माइक सुरू करा किंवा डेमो वाक्य वापरा.",
     noSpeechError: "आवाज ऐकू आला नाही. माइक दाबून पुन्हा बोला.",
+    speechNetworkError: "ब्राउझरच्या आवाज ओळख सेवेत नेटवर्क अडचण आली. कृपया पुन्हा बोला.",
+    recognitionTimeoutError: "बोलण्याची वेळ संपली. माइक दाबून पुन्हा बोला.",
     networkError: "सर्व्हरशी संपर्क होऊ शकला नाही. कृपया पुन्हा प्रयत्न करा.",
     clarificationHint: "उत्तर बोलण्यासाठी माइक दाबा (किंवा रद्द करण्यासाठी 'चूक आहे' दाबा).",
+    directionCreditBtn: "उधार दिले (Credit)",
+    directionPaymentBtn: "जमा झाले (Payment)",
+    micCheckBtn: "माइक तपासणी",
+    micCheckTitle: "माइक तपासणी (पर्यायी)",
+    micCheckSubtitle: "तुमचा माइक आणि दुकानातील आवाज स्पष्ट ऐकू येतो का ते तपासा.",
+    micCheckDisclaimer: "ही फक्त माइक इनपुट आणि सभोवतालच्या आवाजाची तपासणी आहे; ती क्लाउड स्पीच इंजिन कॅलिब्रेट करत नाही.",
+    micCheckStartBtn: "माइक तपासणी सुरू करा",
+    micCheckSkipBtn: "सध्या वगळा",
+    micCheckCloseBtn: "पुढे जा",
+    micCheckRetryBtn: "पुन्हा तपासा",
+    micCheckSamplePrompt: "आता हे वाक्य बोलून पहा:",
+    micCheckSampleSentence: "रमेश ला 250 दिले",
+    micCheckMeasuringNoise: "सभोवतालच्या आवाजाची तपासणी सुरू आहे (2 सेकंद शांत रहा)...",
+    micCheckListeningSample: "ऐकत आहे... वरील वाक्य बोला",
+    micCheckLevelLabel: "माइक इनपुट पातळी:",
+    micCheckHeardLabel: "ओळखलेले वाक्य:",
+    micStatusWorking: "Microphone working.",
+    micStatusQuiet: "Microphone input too quiet.",
+    micStatusNoisy: "Background noise appears high.",
+    micChromeHelpTitle: "Chrome मध्ये माइक परवानगी कशी द्यावी:",
+    micChromeHelpSteps: "URL च्या डावीकडे लॉक/सेटिंग आयकॉन दाबा → Microphone 'Allow' करा → पेज रीलोड करा.",
     tryAgain: "पुन्हा प्रयत्न करा",
     customersTitle: "ग्राहक खाते",
     customersEmpty: "अद्याप कोणताही ग्राहक नोंदवलेला नाही. 'बोला' स्क्रीनवरून पहिली नोंद करा.",
@@ -238,8 +307,31 @@ export const TRANSLATIONS: Record<AppLanguage, UIStrings> = {
     micUnsupported: "Browser microphone speech recognition is unavailable here. Use the demo fallback phrases below.",
     micPermissionDenied: "Microphone permission was denied. Enable mic access or try a demo fallback phrase.",
     noSpeechError: "Didn't hear that clearly. Tap the mic and speak again.",
+    speechNetworkError: "Browser speech service hit a network error. Please try speaking again.",
+    recognitionTimeoutError: "Listening timed out. Tap the mic and speak again.",
     networkError: "Could not reach the server. Your transcript is preserved—please retry.",
     clarificationHint: "Tap the mic to answer, or tap Galat Hai to cancel.",
+    directionCreditBtn: "I Gave Credit (Udhaar)",
+    directionPaymentBtn: "Customer Paid Me",
+    micCheckBtn: "Mic Check",
+    micCheckTitle: "Microphone Check (Optional)",
+    micCheckSubtitle: "Check microphone access, input level, and shop background noise.",
+    micCheckDisclaimer: "This is only an input and environment check; it does not calibrate the browser's cloud speech-recognition engine.",
+    micCheckStartBtn: "Start Mic Check",
+    micCheckSkipBtn: "Skip for now",
+    micCheckCloseBtn: "Continue",
+    micCheckRetryBtn: "Retry Check",
+    micCheckSamplePrompt: "Now speak this sample sentence:",
+    micCheckSampleSentence: "Ramesh ko 250 diye",
+    micCheckMeasuringNoise: "Checking ambient noise (stay quiet for ~2s)...",
+    micCheckListeningSample: "Listening... speak the sample sentence above",
+    micCheckLevelLabel: "Mic input level:",
+    micCheckHeardLabel: "Recognized transcript:",
+    micStatusWorking: "Microphone working.",
+    micStatusQuiet: "Microphone input too quiet.",
+    micStatusNoisy: "Background noise appears high.",
+    micChromeHelpTitle: "How to allow microphone in Chrome:",
+    micChromeHelpSteps: "Click the tune/lock icon left of the address bar → Set Microphone to Allow → Reload the page.",
     tryAgain: "Try Again",
     customersTitle: "Customer Ledger",
     customersEmpty: "No customers recorded yet. Speak your first transaction on the Talk screen.",

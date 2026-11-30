@@ -15,6 +15,7 @@ interface DraftCardProps {
   selectedTarget: TargetTransactionPreview | null;
   onSelectCandidate: (candidate: CustomerCandidate) => void;
   onSelectTarget: (target: TargetTransactionPreview) => void;
+  onSelectDirection?: (txType: "CREDIT_GIVEN" | "PAYMENT_RECEIVED") => void;
   onStartVoiceConfirm: () => void;
   onConfirm: () => void;
   onReject: () => void;
@@ -29,6 +30,7 @@ export const DraftCard: React.FC<DraftCardProps> = ({
   selectedTarget,
   onSelectCandidate,
   onSelectTarget,
+  onSelectDirection,
   onStartVoiceConfirm,
   onConfirm,
   onReject,
@@ -261,6 +263,28 @@ export const DraftCard: React.FC<DraftCardProps> = ({
 
       {draft.pending_clarification && (
         <div className="mt-3 flex flex-col gap-2 rounded-xl border border-amber-600 bg-amber-50 p-3">
+          {(draft.clarification_reason === "ambiguous_direction" ||
+            draft.pending_clarification.missing_field === "direction") &&
+            onSelectDirection && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => onSelectDirection("CREDIT_GIVEN")}
+                  className="min-h-[52px] rounded-xl bg-amber-700 px-4 py-2.5 text-base font-extrabold text-white shadow hover:bg-amber-800 active:scale-95 disabled:opacity-60"
+                >
+                  {strings.directionCreditBtn}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => onSelectDirection("PAYMENT_RECEIVED")}
+                  className="min-h-[52px] rounded-xl bg-emerald-700 px-4 py-2.5 text-base font-extrabold text-white shadow hover:bg-emerald-800 active:scale-95 disabled:opacity-60"
+                >
+                  {strings.directionPaymentBtn}
+                </button>
+              </div>
+            )}
           <p className="text-sm font-bold text-slate-900">
             {strings.clarificationHint}
           </p>

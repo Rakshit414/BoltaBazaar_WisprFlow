@@ -47,11 +47,20 @@ export interface SpeechSessionHandle {
   stop: () => void;
 }
 
+export type SpeechRecognitionErrorCode =
+  | "not-allowed"
+  | "unsupported"
+  | "audio"
+  | "speech-network"
+  | "timeout"
+  | "unknown";
+
 export function startBrowserSpeechRecognition(opts: {
   language: AppLanguage;
+  timeoutMs?: number;
   onInterim: (text: string) => void;
   onFinal: (text: string) => void;
-  onError: (code: "not-allowed" | "unsupported" | "audio" | "network" | "unknown") => void;
+  onError: (code: SpeechRecognitionErrorCode) => void;
   onEnd: () => void;
 }): SpeechSessionHandle {
   const Ctor = getSpeechRecognitionCtor();
@@ -68,31 +77,49 @@ export function startBrowserSpeechRecognition(opts: {
 
   let finalized = false;
   let cancelled = false;
+  let timedOut = false;
+
+  const timeoutHandle = window.setTimeout(() => {
+    if (finalized || cancelled) return;
+    timedOut = true;
+    try {
+      recognition.abort();
+    } catch {
+      // ignore abort errors
+    }
+    opts.onError("timeout");
+  }, opts.timeoutMs ?? 10000);
+
+  const clearSafetyTimer = () => {
+    window.clearTimeout(timeoutHandle);
+  };
 
   recognition.onresult = (event) => {
-    if (cancelled) return;
+    if (cancelled || timedOut || finalized) return;
     let interim = "";
     let finalText = "";
     for (let i = 0; i < event.results.length; i += 1) {
       const result = event.results[i];
       const text = result[0]?.transcript || "";
       if (result.isFinal) {
-        finalText += text;
+        finalText = `${finalText} ${text}`.trim();
       } else {
-        interim += text;
+        interim = `${interim} ${text}`.trim();
       }
     }
-    if (interim.trim()) {
-      opts.onInterim(interim.trim());
+    if (interim) {
+      opts.onInterim(interim);
     }
-    if (finalText.trim()) {
+    if (finalText) {
       finalized = true;
-      opts.onFinal(finalText.trim());
+      clearSafetyTimer();
+      opts.onFinal(finalText);
     }
   };
 
   recognition.onerror = (event) => {
-    if (cancelled || event.error === "aborted") {
+    clearSafetyTimer();
+    if (cancelled || timedOut || event.error === "aborted") {
       return;
     }
     if (event.error === "not-allowed" || event.error === "service-not-allowed") {
@@ -100,22 +127,31 @@ export function startBrowserSpeechRecognition(opts: {
     } else if (event.error === "no-speech" || event.error === "audio-capture") {
       opts.onError("audio");
     } else if (event.error === "network") {
-      opts.onError("network");
+      opts.onError("speech-network");
     } else {
       opts.onError("unknown");
     }
   };
 
   recognition.onend = () => {
-    if (!finalized && !cancelled) {
+    clearSafetyTimer();
+    if (!finalized && !cancelled && !timedOut) {
       opts.onEnd();
     }
   };
 
-  recognition.start();
+  try {
+    recognition.start();
+  } catch {
+    clearSafetyTimer();
+    opts.onError("audio");
+    return { stop: () => {} };
+  }
+
   return {
     stop: () => {
       cancelled = true;
+      clearSafetyTimer();
       try {
         recognition.stop();
       } catch {

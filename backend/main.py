@@ -64,6 +64,7 @@ from voice import (
     build_disambiguation_readback,
     build_readback_text,
     build_target_disambiguation_readback,
+    classify_clarification_reason,
     merge_clarification_reply,
     parse_mixed_clauses,
     parse_voice_transcript,
@@ -341,6 +342,16 @@ async def parse_voice(payload: VoiceParseRequest):
             # Keep pending clarification context and re-prompt clearly
             pending_clarification = payload.clarification_context
             amount_paise = payload.clarification_context.pending_amount_paise
+            reprompt = None
+            if payload.clarification_context.missing_field == "direction":
+                from voice import _clarification_prompt
+
+                reprompt = _clarification_prompt(
+                    extraction.language_detected,
+                    "direction",
+                    customer_name=payload.clarification_context.pending_customer_name,
+                    amount_paise=amount_paise,
+                )
             extraction = LLMExtractionResult(
                 intent=payload.clarification_context.pending_intent,
                 customer_name=payload.clarification_context.pending_customer_name,
@@ -349,7 +360,8 @@ async def parse_voice(payload: VoiceParseRequest):
                 language_detected=extraction.language_detected,
                 confidence=0.55,
                 needs_clarification=True,
-                clarification_question=extraction.clarification_question
+                clarification_question=reprompt
+                or extraction.clarification_question
                 or build_readback_text(
                     LLMExtractionResult(
                         intent=payload.clarification_context.pending_intent,
@@ -382,9 +394,22 @@ async def parse_voice(payload: VoiceParseRequest):
         ):
             amount_paise = rupees_to_paise(extraction.amount)
 
-    # Construct pending_clarification if a single slot (customer or amount) is missing
+    # Construct pending_clarification if a single slot (direction, customer, or amount) is missing
     if pending_clarification is None and extraction.needs_clarification:
         if (
+            extraction.customer_name is not None
+            and amount_paise is not None
+            and amount_paise > 0
+            and extraction.transaction_type is None
+        ):
+            pending_clarification = ClarificationContext(
+                pending_intent="UNKNOWN",
+                pending_customer_name=extraction.customer_name,
+                pending_amount_paise=amount_paise,
+                missing_field="direction",
+                original_transcript=effective_transcript,
+            )
+        elif (
             extraction.intent in {"CREDIT_GIVEN", "PAYMENT_RECEIVED"}
             and extraction.customer_name is None
             and amount_paise is not None
@@ -409,6 +434,10 @@ async def parse_voice(payload: VoiceParseRequest):
                 missing_field="amount",
                 original_transcript=effective_transcript,
             )
+
+    clarification_reason = classify_clarification_reason(
+        effective_transcript, extraction, amount_paise
+    )
 
     normalized_name = (
         normalize_customer_name(extraction.customer_name)
@@ -575,6 +604,7 @@ async def parse_voice(payload: VoiceParseRequest):
         mixed_actions=mixed_actions,
         reminder_draft=reminder_draft,
         pending_clarification=pending_clarification,
+        clarification_reason=clarification_reason,
         resolved_transcript=effective_transcript,
         readback_text=readback_text,
         db_mutated=False,

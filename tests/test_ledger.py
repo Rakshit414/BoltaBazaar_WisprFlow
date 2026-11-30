@@ -1164,6 +1164,65 @@ def test_exact_veda_ledger_lifecycle_and_hindi_clarification_end_to_end(monkeypa
     assert len(hist["transactions"]) == 4
 
 
+def test_ambiguous_direction_clarification_confirm_lifecycle_preserves_customer_and_amount(monkeypatch):
+    db = _wire_fake_db(monkeypatch)
+    client = TestClient(main.app)
+
+    # Turn 1: Ambiguous utterance -> asks direction, never mutates DB
+    turn1 = client.post("/api/voice/parse", json={"transcript": "250 rupees to Ramesh"}).json()
+    assert turn1["clarification_reason"] == "ambiguous_direction"
+    assert turn1["pending_clarification"]["missing_field"] == "direction"
+    assert len(db.transactions) == 0
+
+    # Turn 2: Natural reply "Udhar diya" -> draft ready for confirmation with Ramesh + ₹250
+    turn2 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "Udhar diya", "clarification_context": turn1["pending_clarification"]},
+    ).json()
+    assert turn2["extraction"]["intent"] == "CREDIT_GIVEN"
+    assert turn2["extraction"]["customer_name"] == "Ramesh"
+    assert turn2["amount_paise"] == 25000
+    assert turn2["requires_confirmation"] is True
+    assert len(db.transactions) == 0
+
+    # Confirm credit
+    saved1 = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": turn2["extraction"]["intent"],
+            "raw_transcript": turn2["resolved_transcript"],
+            "customer_name": turn2["extraction"]["customer_name"],
+            "amount": turn2["extraction"]["amount"],
+            "idempotency_key": turn2["draft_id"],
+            "language": "en",
+        },
+    ).json()
+    assert saved1["balance_paise"] == 25000
+    ramesh_id = saved1["customer_id"]
+
+    # Second ambiguous utterance resolved as payment: "He paid me"
+    turn3 = client.post("/api/voice/parse", json={"transcript": "250 rupees to Ramesh"}).json()
+    turn4 = client.post(
+        "/api/voice/parse",
+        json={"transcript": "He paid me", "clarification_context": turn3["pending_clarification"]},
+    ).json()
+    assert turn4["extraction"]["intent"] == "PAYMENT_RECEIVED"
+    assert turn4["amount_paise"] == 25000
+
+    saved2 = client.post(
+        "/api/transactions/confirm",
+        json={
+            "intent": turn4["extraction"]["intent"],
+            "raw_transcript": turn4["resolved_transcript"],
+            "selected_customer_id": ramesh_id,
+            "amount": turn4["extraction"]["amount"],
+            "idempotency_key": turn4["draft_id"],
+            "language": "en",
+        },
+    ).json()
+    assert saved2["balance_paise"] == 0
+
+
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="Live PostgreSQL unavailable locally (set TEST_DATABASE_URL to run)",

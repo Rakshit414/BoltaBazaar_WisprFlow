@@ -9,7 +9,13 @@ from typing import Optional
 
 import httpx
 
-from schemas import AppLanguage, ClarificationContext, LLMExtractionResult, ParserMode
+from schemas import (
+    AppLanguage,
+    ClarificationContext,
+    ClarificationReason,
+    LLMExtractionResult,
+    ParserMode,
+)
 from utils import (
     WB_L,
     WB_R,
@@ -38,7 +44,7 @@ Rules:
 - Never calculate balances or invent missing customer names or amounts.
 - If a speaker corrects an amount inline (e.g. '800 nahi 80'), extract the final corrected amount (80).
 - For mixed transactions (both credit and payment in one sentence), set intent="MIXED_TRANSACTION", credit_added, and cash_received.
-- If confidence is low or required info is missing, set needs_clarification=true and ask one short question in the user's language.
+- Never guess transaction direction when ambiguous (e.g. '250 rupees to Ramesh'); set needs_clarification=true and ask whether credit was given or payment was received.
 - Do not include any extra properties."""
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
@@ -90,8 +96,12 @@ _TARGETED_CORRECTION_RE = re.compile(
     rf"(?:{WB_L}\d[\d,]*(?:\.\d{{1,2}})?\s*(?:rupaye|rupees|rs|₹|रुपए|रुपये)?\s*(?:ko|को|ki\s+jagah|se\s+badal\s*kar)\s*\d[\d,]*(?:\.\d{{1,2}})?\s*(?:rupaye|rupees|rs|₹|रुपए|रुपये)?\s*(?:kar\s*do|kardo|likho|likh\s*do|the|कर\s*दो){WB_R}|{WB_L}badal\s*kar\s+\d)",
     re.IGNORECASE,
 )
-_BALANCE_RE = re.compile(
-    rf"{WB_L}(?:baaki|baki|balance|hisab|hisaab|kitna\s+hai|kitna\s+baaki|kiti\s+baki|बाकी|किती|हिसाब){WB_R}",
+_BALANCE_QUERY_CUE_RE = re.compile(
+    rf"{WB_L}(?:kitna|kiti|kya|batao|bata|check|show|balance|hisab|hisaab|कितना|किती|बताओ|हिसाब){WB_R}",
+    re.IGNORECASE,
+)
+_BAAKI_RE = re.compile(
+    rf"{WB_L}(?:baaki|baki|बाकी){WB_R}",
     re.IGNORECASE,
 )
 _SUMMARY_RE = re.compile(
@@ -135,13 +145,17 @@ _LEADING_PRONOUN_RE = re.compile(
     re.IGNORECASE,
 )
 
-# General customer extraction patterns across Hindi, Marathi, Roman, and English
+# Customer extraction patterns across word orders (front, middle, and trailing)
 _POSTPOSITION_NAME_RE = re.compile(
     rf"^\s*([A-Za-z\u0900-\u097F]+(?:\s+[A-Za-z\u0900-\u097F]+){{0,2}}?)\s+(?:ko|ne|ka|ki|ke|la|se|को|ने|का|की|के|ला|चे|ची|चा|से){WB_R}",
     re.IGNORECASE,
 )
+_ANYWHERE_POSTPOSITION_NAME_RE = re.compile(
+    rf"{WB_L}([A-Za-z\u0900-\u097F]+)\s+(?:ko|ne|la|se|को|ने|ला|से){WB_R}",
+    re.IGNORECASE,
+)
 _GIVEN_TO_NAME_RE = re.compile(
-    rf"{WB_L}(?:given\s+to|gave\s+to|paid\s+to|credit\s+to|to)\s+([A-Za-z\u0900-\u097F]+(?:\s+[A-Za-z\u0900-\u097F]+){{0,2}}?)(?:\s|$|[.,!?])",
+    rf"{WB_L}(?:given\s+to|gave\s+to|paid\s+to|credit\s+to|rupees\s+to|rupaye\s+to|rs\s+to|to)\s+([A-Za-z\u0900-\u097F]+(?:\s+[A-Za-z\u0900-\u097F]+){{0,2}}?)(?:\s|$|[.,!?])",
     re.IGNORECASE,
 )
 _RECEIVED_FROM_NAME_RE = re.compile(
@@ -167,10 +181,15 @@ _NON_NAME_WORDS = {
     "hum",
     "maine",
     "humne",
+    "unhone",
+    "usne",
     "last",
     "i",
     "we",
     "you",
+    "me",
+    "him",
+    "her",
     "rupees",
     "rupaye",
     "rs",
@@ -180,11 +199,19 @@ _NON_NAME_WORDS = {
     "udhar",
     "payment",
     "paid",
+    "pay",
     "given",
     "gave",
     "received",
     "from",
     "to",
+    "baaki",
+    "baki",
+    "hai",
+    "diye",
+    "diya",
+    "mile",
+    "mila",
     "haan",
     "ha",
     "nahi",
@@ -221,7 +248,36 @@ def detect_language(transcript: str, language_hint: Optional[AppLanguage] = None
     return "hi"
 
 
-def _clarification_prompt(lang: str, kind: str) -> str:
+def _clarification_prompt(
+    lang: str,
+    kind: str,
+    customer_name: Optional[str] = None,
+    amount_paise: Optional[int] = None,
+) -> str:
+    amt_str = format_inr_from_paise(amount_paise) if amount_paise else ""
+    cust_str = customer_name or ""
+
+    if kind == "direction" and cust_str and amt_str:
+        if lang == "en":
+            return f"Did you give {amt_str} to {cust_str}, or did {cust_str} pay you {amt_str}?"
+        if lang == "mr":
+            return f"Tumhi {cust_str} la {amt_str} udhar dile, ki {cust_str} ne {amt_str} jama kele?"
+        return f"Kya aapne {cust_str} ko {amt_str} udhaar diye, ya {cust_str} ne {amt_str} jama kiye?"
+
+    if kind == "incomplete_amount_only" and amt_str:
+        if lang == "en":
+            return f"Who is {amt_str} for, and was it credit given or payment received?"
+        if lang == "mr":
+            return f"{amt_str} konasathi aahet aani udhar ki jama? Purna bola."
+        return f"{amt_str} kis grahak ke liye hain aur udhaar hai ya jama? Poora bolein."
+
+    if kind == "incomplete_customer_only" and cust_str:
+        if lang == "en":
+            return f"How much credit or payment do you want to record for {cust_str}?"
+        if lang == "mr":
+            return f"{cust_str} sathi kiti rupaye udhar ki jama lihayche aahet?"
+        return f"{cust_str} ke liye kitne rupaye udhaar ya jama likhne hain?"
+
     prompts = {
         "repeat": {
             "hi": "Phir se boliye, samajh nahi aaya.",
@@ -259,7 +315,13 @@ def _clean_candidate_name(raw_name: str) -> Optional[str]:
     norm = normalize_customer_name(stripped)
     if norm in _NON_NAME_WORDS:
         return None
-    # Reject numeric tokens captured accidentally as names
+    tokens = stripped.split()
+    if any(tok.lower() in _NON_NAME_WORDS for tok in tokens):
+        # Trim leading non-name tokens if the final token(s) form a real name
+        clean_tokens = [t for t in tokens if t.lower() not in _NON_NAME_WORDS and not re.fullmatch(r"[\d०-९.,]+", t)]
+        if not clean_tokens:
+            return None
+        stripped = " ".join(clean_tokens)
     if re.fullmatch(r"[\d०-९.,]+", stripped):
         return None
     return stripped
@@ -273,6 +335,7 @@ def _extract_customer_name(transcript: str) -> Optional[str]:
         _RECEIVED_FROM_NAME_RE,
         _GAVE_INLINE_NAME_RE,
         _EN_SUBJECT_VERB_NAME_RE,
+        _ANYWHERE_POSTPOSITION_NAME_RE,
     ):
         match = pattern.search(without_pronoun)
         if match:
@@ -288,20 +351,18 @@ def extract_customer_from_clarification(reply: str) -> Optional[str]:
     if not cleaned:
         return None
 
-    # First check standard postposition/preposition patterns if user answered in a full phrase
     direct = _extract_customer_name(cleaned)
     if direct:
         return direct
 
-    # Strip common clarification prefixes/suffixes
     stripped = re.sub(
-        rf"^(?:customer\s+name\s+is|customer\s+is|name\s+is|for|to|from|naam|grahak)\s+",
+        r"^(?:customer\s+name\s+is|customer\s+is|name\s+is|for|to|from|naam|grahak)\s+",
         "",
         cleaned,
         flags=re.IGNORECASE,
     )
     stripped = re.sub(
-        rf"\s+(?:hai|aahe|ahe|ke\s+liye|ko|का|के\s+लिए|है|आहे)$",
+        r"\s+(?:hai|aahe|ahe|ke\s+liye|ko|का|के\s+लिए|है|आहे)$",
         "",
         stripped,
         flags=re.IGNORECASE,
@@ -313,12 +374,40 @@ def extract_customer_from_clarification(reply: str) -> Optional[str]:
     return None
 
 
-def _classify_single_clause(clause: str) -> Optional[str]:
+def resolve_direction_from_clarification(reply: str) -> Optional[str]:
+    """Interpret a natural clarification reply for ambiguous transaction direction.
+
+    Returns 'CREDIT_GIVEN', 'PAYMENT_RECEIVED', or None if unclear.
+    """
+    cleaned = reply.strip().lower()
+    if not cleaned:
+        return None
+
+    payment_cues = (
+        rf"{WB_L}(?:paid\s+me|he\s+paid|she\s+paid|they\s+paid|paid|received|payment\s+mila|mila|mile|jama|clear\s+kiya|usne\s+diye|unhone\s+diye|usne\s+diya|unhone\s+diya|ग्राहक\s+ने\s+दिए|जमा|मिले|मिला|उसने\s+दिए){WB_R}"
+    )
+    credit_cues = (
+        rf"{WB_L}(?:i\s+gave|gave\s+him|gave\s+her|gave|given|udhaar\s+diya|udhar\s+diya|udhaar|udhar|credit|maine\s+diye|maine\s+diya|diya\s+hai|उधार\s+दिया|उधार|मैंने\s+दिए|मैंने\s+दिया){WB_R}"
+    )
+
+    has_payment = bool(re.search(payment_cues, cleaned, re.IGNORECASE))
+    has_credit = bool(re.search(credit_cues, cleaned, re.IGNORECASE))
+
+    if has_payment and not has_credit:
+        return "PAYMENT_RECEIVED"
+    if has_credit and not has_payment:
+        return "CREDIT_GIVEN"
+    return None
+
+
+def _classify_single_clause(clause: str, has_amount: bool = True) -> Optional[str]:
     """Classify a single non-compound clause as CREDIT_GIVEN, PAYMENT_RECEIVED, or CASH_SALE."""
     if _CASH_SALE_RE.search(clause):
         return "CASH_SALE"
-    # Credit signals take precedence when explicit ('udhaar liye', 'ko ... diye', 'given to', 'gave')
     if _EXPLICIT_CREDIT_RE.search(clause):
+        return "CREDIT_GIVEN"
+    # Declarative "<Name> ka <amount> baaki hai" (no question word) = credit due
+    if has_amount and _BAAKI_RE.search(clause) and not _BALANCE_QUERY_CUE_RE.search(clause):
         return "CREDIT_GIVEN"
     if _KO_GIVEN_RE.search(clause) and not re.search(
         rf"{WB_L}(?:wapas|waapas|return){WB_R}", clause, re.IGNORECASE
@@ -327,7 +416,6 @@ def _classify_single_clause(clause: str) -> Optional[str]:
     if _EXPLICIT_PAYMENT_RE.search(clause):
         return "PAYMENT_RECEIVED"
     if _BARE_GIVEN_VERB_RE.search(clause):
-        # "<Name> ne ... diye" is customer paying shopkeeper; bare "diye" without "ne" is shopkeeper giving credit
         if _CUSTOMER_NE_RE.search(clause):
             return "PAYMENT_RECEIVED"
         return "CREDIT_GIVEN"
@@ -351,7 +439,7 @@ def parse_mixed_clauses(transcript: str) -> tuple[list[tuple[str, int]], bool]:
     actions: list[tuple[str, int]] = []
     for part in raw_parts:
         amt_paise = normalize_amount_paise(part)
-        tx_type = _classify_single_clause(part)
+        tx_type = _classify_single_clause(part, has_amount=(amt_paise is not None))
         if amt_paise is not None and tx_type is not None:
             actions.append((tx_type, amt_paise))
         elif amt_paise is not None or tx_type is not None:
@@ -360,6 +448,27 @@ def parse_mixed_clauses(transcript: str) -> tuple[list[tuple[str, int]], bool]:
     if len(actions) >= 2:
         return actions, False
     return [], False
+
+
+def classify_clarification_reason(
+    transcript: str,
+    extraction: LLMExtractionResult,
+    amount_paise: Optional[int],
+) -> Optional[ClarificationReason]:
+    """Classify why clarification is needed without collapsing everything to UNKNOWN."""
+    if not extraction.needs_clarification:
+        return None
+    if extraction.customer_name and amount_paise is not None and extraction.transaction_type is None:
+        return "ambiguous_direction"
+    if extraction.transaction_type is not None and amount_paise is not None and not extraction.customer_name:
+        return "missing_customer"
+    if extraction.transaction_type is not None and extraction.customer_name and amount_paise is None:
+        return "missing_amount"
+    if extraction.customer_name or amount_paise is not None or extraction.transaction_type is not None:
+        return "incomplete_sentence"
+    if transcript.strip():
+        return "unrecognized_speech"
+    return "unrecognized_speech"
 
 
 def parse_with_local_fallback(
@@ -465,7 +574,7 @@ def parse_with_local_fallback(
     amount_paise = normalize_amount_paise(cleaned)
     amount_rupees = (amount_paise / 100) if amount_paise is not None else None
 
-    if _BALANCE_RE.search(cleaned) and amount_paise is None:
+    if (_BALANCE_QUERY_CUE_RE.search(cleaned) or _BAAKI_RE.search(cleaned)) and amount_paise is None:
         if not customer_name:
             return LLMExtractionResult(
                 intent="BALANCE_QUERY",
@@ -482,14 +591,48 @@ def parse_with_local_fallback(
             needs_clarification=False,
         )
 
-    tx_type = _classify_single_clause(cleaned)
+    tx_type = _classify_single_clause(cleaned, has_amount=(amount_paise is not None))
+
+    # Ambiguous transaction direction when both customer & amount are present (e.g. "250 rupees to Ramesh")
     if tx_type is None:
+        if customer_name and amount_paise is not None:
+            return LLMExtractionResult(
+                intent="UNKNOWN",
+                customer_name=customer_name,
+                amount=amount_rupees,
+                language_detected=lang,
+                confidence=0.6,
+                needs_clarification=True,
+                clarification_question=_clarification_prompt(
+                    lang, "direction", customer_name=customer_name, amount_paise=amount_paise
+                ),
+            )
+        if amount_paise is not None:
+            return LLMExtractionResult(
+                intent="UNKNOWN",
+                amount=amount_rupees,
+                language_detected=lang,
+                confidence=0.45,
+                needs_clarification=True,
+                clarification_question=_clarification_prompt(
+                    lang, "incomplete_amount_only", amount_paise=amount_paise
+                ),
+            )
+        if customer_name:
+            return LLMExtractionResult(
+                intent="UNKNOWN",
+                customer_name=customer_name,
+                language_detected=lang,
+                confidence=0.45,
+                needs_clarification=True,
+                clarification_question=_clarification_prompt(
+                    lang, "incomplete_customer_only", customer_name=customer_name
+                ),
+            )
         return LLMExtractionResult(
             intent="UNKNOWN",
-            customer_name=customer_name,
-            amount=amount_rupees,
             language_detected=lang,
-            confidence=0.3,
+            confidence=0.2,
             needs_clarification=True,
             clarification_question=_clarification_prompt(lang, "repeat"),
         )
@@ -534,14 +677,21 @@ def merge_clarification_reply(
     ctx: ClarificationContext,
     language_hint: Optional[AppLanguage] = None,
 ) -> Optional[tuple[LLMExtractionResult, int, str]]:
-    """Combine a multi-turn clarification reply with the original pending transaction.
-
-    Returns (merged_extraction, resolved_amount_paise, combined_transcript) or None if
-    clarification info was still missing/unrecognized.
-    """
-    lang = detect_language(reply_transcript, language_hint)
-    if lang not in {"hi", "mr", "en", "mixed"}:
-        lang = language_hint or "hi"
+    """Combine a multi-turn clarification reply with the original pending transaction."""
+    if ctx.missing_field == "direction":
+        resolved_type = resolve_direction_from_clarification(reply_transcript)
+        if not resolved_type or not ctx.pending_customer_name or ctx.pending_amount_paise is None:
+            return None
+        merged = LLMExtractionResult(
+            intent=resolved_type,
+            customer_name=ctx.pending_customer_name,
+            amount=ctx.pending_amount_paise / 100,
+            transaction_type=resolved_type,
+            language_detected=detect_language(ctx.original_transcript, language_hint),
+            confidence=0.92,
+            needs_clarification=False,
+        )
+        return merged, ctx.pending_amount_paise, f"{ctx.original_transcript} ({reply_transcript.strip()})"
 
     if ctx.missing_field == "customer":
         resolved_name = extract_customer_from_clarification(reply_transcript)
@@ -558,7 +708,6 @@ def merge_clarification_reply(
         )
         return merged, ctx.pending_amount_paise, f"{ctx.original_transcript} ({resolved_name})"
 
-    # missing_field == "amount"
     resolved_paise = normalize_amount_paise(reply_transcript)
     if resolved_paise is None or resolved_paise <= 0 or not ctx.pending_customer_name:
         return None

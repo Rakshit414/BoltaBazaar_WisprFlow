@@ -80,12 +80,19 @@ export interface ReminderDraftResponse {
   status_reason: string | null;
 }
 
+export type ClarificationReason =
+  | "ambiguous_direction"
+  | "missing_customer"
+  | "missing_amount"
+  | "incomplete_sentence"
+  | "unrecognized_speech";
+
 export interface ClarificationContext {
   pending_intent: string;
   pending_transaction_type: "CREDIT_GIVEN" | "PAYMENT_RECEIVED" | "CASH_SALE" | null;
   pending_customer_name: string | null;
   pending_amount_paise: number | null;
-  missing_field: "customer" | "amount";
+  missing_field: "customer" | "amount" | "direction";
   original_transcript: string;
 }
 
@@ -108,6 +115,7 @@ export interface VoiceDraftResponse {
   mixed_actions: MixedActionPreview[];
   reminder_draft: ReminderDraftResponse | null;
   pending_clarification: ClarificationContext | null;
+  clarification_reason: ClarificationReason | null;
   resolved_transcript: string | null;
   readback_text: string;
   db_mutated: false;
