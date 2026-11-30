@@ -330,6 +330,14 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
   }
 
   function handleMicClick() {
+    const pendingCustomerClarification = Boolean(
+      draft &&
+      draft.extraction.needs_clarification &&
+      draft.extraction.transaction_type &&
+      !draft.extraction.customer_name &&
+      draft.amount_paise !== null
+    );
+    const previousTranscript = transcript;
     parseGenerationRef.current += 1;
     stopConfirmListener();
     stopSpeaking();
@@ -360,7 +368,10 @@ export const Talk: React.FC<TalkProps> = ({ language, strings }) => {
       },
       onFinal: (finalText) => {
         setIsListening(false);
-        void submitTranscript(finalText);
+        const nextTranscript = pendingCustomerClarification
+          ? `${previousTranscript} ${finalText}`.trim()
+          : finalText;
+        void submitTranscript(nextTranscript);
       },
       onError: (code) => {
         setIsListening(false);
